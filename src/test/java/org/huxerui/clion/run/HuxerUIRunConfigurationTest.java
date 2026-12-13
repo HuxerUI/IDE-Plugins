@@ -74,4 +74,34 @@ final class HuxerUIRunConfigurationTest {
                         """));
         assertNull(HuxerUICMakeRunConfiguration.ParseCMakeIdentity("project(sample LANGUAGES CXX)"));
     }
+
+    @Test
+    void resolvesQuotedAndProjectRelativeTargetsWithoutMatchingComments() {
+        var expected = new HuxerUICMakeRunConfiguration.CMakeIdentity("myapp", "myapp");
+        for (String name : List.of("${PROJECT_NAME}", "\"${CMAKE_PROJECT_NAME}\"", "\"myapp\"")) {
+            assertEquals(expected, HuxerUICMakeRunConfiguration.ParseCMakeIdentity(
+                    "#[[ huxerui_add_app(fake) ]]\nproject(\"myapp\")\nhuxerui_add_app(" + name + " SOURCES a.cpp)"));
+        }
+        assertNull(HuxerUICMakeRunConfiguration.ParseCMakeIdentity("project(foo)\nhuxerui_add_app(${UNKNOWN})"));
+        assertNull(HuxerUICMakeRunConfiguration.ParseCMakeIdentity("project(foo)\nhuxerui_add_library(foo)"));
+    }
+
+    @Test
+    void usesTheActiveCMakeBuildTypeForWatch() {
+        assertEquals("release", HuxerUICMakeRunConfiguration.CliConfiguration("Release"));
+        assertEquals("release", HuxerUICMakeRunConfiguration.CliConfiguration("RelWithDebInfo"));
+        assertEquals("release", HuxerUICMakeRunConfiguration.CliConfiguration("MinSizeRel"));
+        assertEquals("debug", HuxerUICMakeRunConfiguration.CliConfiguration("Debug"));
+        assertEquals(new HuxerUIBuildOptions("release", "", "size", "on"),
+                HuxerUICMakeRunConfiguration.WatchOptions("Release",
+                        "-DHUXERUI_ENABLE_LTO:BOOL=ON -DHUXERUI_OPTIMIZATION=size"));
+    }
+
+    @Test
+    void neverSilentlySwitchesToAnotherPhone() {
+        var first = new HuxerUIDevice("android", "one", "Pixel", "ready");
+        var second = new HuxerUIDevice("android", "two", "Pixel", "ready");
+        assertEquals(first, DeviceSelectorAction.PreferredDevice(List.of(second, first), first));
+        assertNull(DeviceSelectorAction.PreferredDevice(List.of(second), first));
+    }
 }

@@ -70,6 +70,22 @@ public final class HuxerUICommand {
         }
     }
 
+    public static List<String> CreateArguments(boolean application, String name, String build_system,
+            String project_id, List<String> platforms, String template) {
+        var arguments = new ArrayList<>(List.of("create", application ? "app" : "library", name,
+                "--build-system", build_system, "--agent", "none", "--yes"));
+        if (!project_id.isBlank()) {
+            arguments.addAll(List.of("--id", project_id));
+        }
+        if (!platforms.isEmpty()) {
+            arguments.addAll(List.of("--platform", String.join(",", platforms)));
+        }
+        if (application && !template.isBlank()) {
+            arguments.addAll(List.of("--template", template));
+        }
+        return List.copyOf(arguments);
+    }
+
     public static List<String> BuildArguments(String operation, String platforms, String configuration) {
         return new ArrayList<>(List.of(operation, platforms, "--config", configuration));
     }

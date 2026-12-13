@@ -4,7 +4,7 @@ plugins {
 }
 
 group = "org.huxerui"
-version = "0.1.0"
+version = "0.2.0"
 
 val clionPath = providers.gradleProperty("clionPath")
 val javaToolchainVersion = providers.gradleProperty("javaToolchainVersion").map(String::toInt).orElse(21)
@@ -61,10 +61,12 @@ intellijPlatform {
             <p><a href="https://github.com/HuxerUI/HuxerUI">HuxerUI documentation and SDK releases</a></p>
         """.trimIndent()
         changeNotes = """
-            <p>Initial Marketplace release.</p>
+            <p>HuxerUI 0.2.0</p>
             <ul>
-                <li>Project creation and SDK management for HuxerUI App and Library projects.</li>
-                <li>Run targets, Watch, build and packaging actions, and C++ editor support.</li>
+                <li>Preview Views in a persistent offscreen renderer with zoom, rotation, theme and rebuild controls.</li>
+                <li>Debug Android apps and iOS simulators with LLDB. Select devices and run with Watch from the toolbar.</li>
+                <li>Complete and inspect namespaced resources, including library resources in example apps.</li>
+                <li>Updated project creation, SDK switching and CMake target detection.</li>
             </ul>
         """.trimIndent()
         ideaVersion {

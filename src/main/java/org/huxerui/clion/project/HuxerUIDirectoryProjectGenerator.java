@@ -216,11 +216,13 @@ public abstract class HuxerUIDirectoryProjectGenerator
         try {
             HuxerUISdk sdk = settings.sdk();
             if (sdk == null || !Files.isExecutable(sdk.cli())) {
-                throw new IllegalStateException("Select an SDK with an executable HuxerUI 0.5 CLI.");
+                throw new IllegalStateException("Select an SDK with an executable HuxerUI CLI.");
             }
             HuxerUICommand.RequireTrusted(project);
             HuxerUIProjectGenerator.CreateWithCli(destination, sdk.home(), sdk.cli(), application_, settings, indicator);
-            HuxerUIProjectService.Get(project).SetSdkOverride(sdk.home().toString());
+            var service = HuxerUIProjectService.Get(project);
+            service.InvalidateModel();
+            service.SetSdkOverride(sdk.home().toString());
             VirtualFile root = LocalFileSystem.getInstance().refreshAndFindFileByNioFile(destination);
             if (root != null) {
                 root.refresh(false, true);
@@ -238,12 +240,15 @@ public abstract class HuxerUIDirectoryProjectGenerator
 
     private static void ConfigureCMake(Project project, Path destination, List<String> platforms, boolean new_project) {
         HuxerUICommand.RequireTrusted(project);
-        Path sdk = HuxerUIProjectService.Get(project).SdkHome();
+        HuxerUIProjectService service = HuxerUIProjectService.Get(project);
+        Path sdk = service.SdkHome();
+        CMakeSettings settings = CMakeSettings.getInstance(project);
         if (sdk == null) {
+            settings.setProfiles(settings.getProfiles().stream().map(profile ->
+                    IsManagedProfile(profile) ? BindSdk(profile, "", "") : profile).toList());
             return;
         }
         String sdk_home = sdk.toString();
-        CMakeSettings settings = CMakeSettings.getInstance(project);
         Path emscripten_toolchain = null;
         if (platforms.contains("web")) {
             try {
@@ -256,9 +261,18 @@ public abstract class HuxerUIDirectoryProjectGenerator
                 platforms = platforms.stream().filter(platform -> !platform.equals("web")).toList();
             }
         }
-        settings.setProfiles(CreateCMakeProfiles(
-                settings.getProfiles(), platforms, sdk_home, HuxerUIProjectService.HostPlatformId(),
-                emscripten_toolchain, new_project));
+        if (!sdk.equals(service.SdkHome())) {
+            return;
+        }
+        String host = HuxerUIProjectService.HostPlatformId();
+        var profiles = CreateCMakeProfiles(settings.getProfiles(), platforms, sdk_home, host,
+                emscripten_toolchain, new_project);
+        if (HuxerUIWindowsToolchain.Required(host, platforms)) {
+            var toolchains = HuxerUIWindowsToolchain.Available();
+            profiles = profiles.stream().map(profile -> HuxerUIWindowsToolchain.Bind(
+                    profile, toolchains, destination, service.getState())).toList();
+        }
+        settings.setProfiles(profiles);
         LinkCMakeProject(project, destination);
     }
 
@@ -278,27 +292,42 @@ public abstract class HuxerUIDirectoryProjectGenerator
         Map<String, CMakeSettings.Profile> profiles = new LinkedHashMap<>();
         if (!new_project) {
             for (CMakeSettings.Profile profile : existing) {
-                profiles.put(profile.getName(), profile);
+                profiles.put(profile.getName(), IsManagedProfile(profile) ? BindSdk(profile, sdk_home, "") : profile);
             }
         }
         for (CMakeProfilePlan plan : PlanCMakeProfiles(platforms, host_platform, emscripten_toolchain)) {
             CMakeSettings.Profile profile = profiles.getOrDefault(plan.name(), new CMakeSettings.Profile()
                     .withName(plan.name()).withBuildType("Debug").withEnabled(plan.enabled()));
-            Map<String, String> environment = new HashMap<>(profile.getAdditionalEnvironment());
-            environment.remove("HUXERUI_SDK_ROOT");
-            environment.put("HUXERUI_HOME", sdk_home);
-            profiles.put(plan.name(), profile.withEnvironment(profile.getPassSystemEnvironment(), environment)
-                    .withGenerationOptions(SdkGenerationOptions(
-                            profile.getGenerationOptions(), sdk_home, plan.generation_options())));
+            profiles.put(plan.name(), BindSdk(profile, sdk_home, plan.generation_options()));
         }
         return List.copyOf(profiles.values());
+    }
+
+    static boolean IsManagedProfile(CMakeSettings.Profile profile) {
+        String name = profile.getName();
+        return name.equals("HuxerUI Native Builds") || name.equals(ProfileName("Web"))
+                || name.equals(ProfileName(PlatformNames.DisplayName(HuxerUIProjectService.HostPlatformId())));
+    }
+
+    private static CMakeSettings.Profile BindSdk(CMakeSettings.Profile profile, String sdk_home, String toolchain) {
+        Map<String, String> environment = new HashMap<>(profile.getAdditionalEnvironment());
+        environment.remove("HUXERUI_SDK_ROOT");
+        if (sdk_home.isEmpty()) {
+            environment.remove("HUXERUI_HOME");
+        } else {
+            environment.put("HUXERUI_HOME", sdk_home);
+        }
+        return profile.withEnvironment(profile.getPassSystemEnvironment(), environment)
+                .withGenerationOptions(SdkGenerationOptions(profile.getGenerationOptions(), sdk_home, toolchain));
     }
 
     static String SdkGenerationOptions(String existing, String sdk_home, String toolchain) {
         List<String> options = new ArrayList<>(ParametersListUtil.parse(existing == null ? "" : existing));
         options.removeIf(option -> CMakeDefinition(option, "HUXERUI_HOME")
                 || (!toolchain.isBlank() && CMakeDefinition(option, "CMAKE_TOOLCHAIN_FILE")));
-        options.add("-DHUXERUI_HOME=" + sdk_home);
+        if (!sdk_home.isEmpty()) {
+            options.add("-DHUXERUI_HOME=" + sdk_home);
+        }
         options.addAll(ParametersListUtil.parse(toolchain));
         return ParametersListUtil.join(options);
     }
@@ -329,7 +358,7 @@ public abstract class HuxerUIDirectoryProjectGenerator
         return List.copyOf(configured);
     }
 
-    private static String ProfileName(String platform) {
+    static String ProfileName(String platform) {
         return "HuxerUI " + platform + " Debug";
     }
 

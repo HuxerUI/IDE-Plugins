@@ -1,5 +1,6 @@
 package org.huxerui.clion.resources;
 
+import com.intellij.lang.Language;
 import com.intellij.openapi.fileEditor.OpenFileDescriptor;
 import com.intellij.openapi.util.TextRange;
 import com.intellij.psi.PsiElement;
@@ -9,13 +10,18 @@ import org.jetbrains.annotations.Nullable;
 
 final class HuxerUIResourceNavigationElement extends FakePsiElement {
     private final PsiFile file_;
-    private final String identifier_;
-    private final int offset_;
+    final HuxerUIResourceIndex.Entry entry_;
+    private final Language language_;
 
-    HuxerUIResourceNavigationElement(PsiFile file, String identifier, int offset) {
+    HuxerUIResourceNavigationElement(PsiFile file, HuxerUIResourceIndex.Entry entry, Language language) {
         file_ = file;
-        identifier_ = identifier;
-        offset_ = offset;
+        entry_ = entry;
+        language_ = language;
+    }
+
+    @Override
+    public Language getLanguage() {
+        return language_;
     }
 
     @Override
@@ -30,12 +36,12 @@ final class HuxerUIResourceNavigationElement extends FakePsiElement {
 
     @Override
     public String getName() {
-        return identifier_;
+        return entry_.identifier();
     }
 
     @Override
     public String getPresentableText() {
-        return identifier_;
+        return entry_.identifier();
     }
 
     @Override
@@ -45,17 +51,17 @@ final class HuxerUIResourceNavigationElement extends FakePsiElement {
 
     @Override
     public int getTextOffset() {
-        return offset_;
+        return entry_.offset();
     }
 
     @Override
     public TextRange getTextRange() {
-        return TextRange.from(offset_, 0);
+        return TextRange.from(entry_.offset(), 0);
     }
 
     @Override
     public void navigate(boolean request_focus) {
-        new OpenFileDescriptor(getProject(), file_.getVirtualFile(), offset_).navigate(request_focus);
+        new OpenFileDescriptor(getProject(), file_.getVirtualFile(), entry_.offset()).navigate(request_focus);
     }
 
     @Override

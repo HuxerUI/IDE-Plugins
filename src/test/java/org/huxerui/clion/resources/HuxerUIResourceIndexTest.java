@@ -17,6 +17,7 @@ final class HuxerUIResourceIndexTest {
 
         assertEquals(List.of("app_name", "welcome_title"),
                 entries.stream().map(HuxerUIResourceIndex.ParsedEntry::identifier).toList());
+        assertEquals("Welcome", entries.get(1).value());
         assertEquals(catalog.indexOf("welcome_title"), entries.get(1).offset());
     }
 

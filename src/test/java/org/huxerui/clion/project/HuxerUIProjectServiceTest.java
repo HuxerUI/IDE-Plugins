@@ -5,8 +5,10 @@ import org.junit.jupiter.api.io.TempDir;
 
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -15,8 +17,9 @@ final class HuxerUIProjectServiceTest {
     void recognizesApplicationsFromTheirCMakeCommand(@TempDir Path root) throws Exception {
         WriteCMake(root, "huxerui_add_app(sample SOURCES src/custom.cpp)\n");
 
-        assertEquals(HuxerUIProjectService.ProjectKind.APPLICATION, HuxerUIProjectService.FindProjectKind(root));
-        assertEquals(root, HuxerUIProjectService.FindApplicationRoot(root));
+        var model = HuxerUIProjectModel.Read(root);
+        assertEquals("sample", model.application().name());
+        assertEquals(root, model.application().root());
     }
 
     @Test
@@ -25,18 +28,20 @@ final class HuxerUIProjectServiceTest {
         Path preview = root.resolve("examples/preview");
         WriteCMake(preview, "huxerui_add_app(camera_preview SOURCES src/preview.cpp)\n");
 
-        assertEquals(HuxerUIProjectService.ProjectKind.LIBRARY, HuxerUIProjectService.FindProjectKind(root));
-        assertEquals(preview, HuxerUIProjectService.FindApplicationRoot(root));
-        assertEquals(root, HuxerUIProjectService.FindResourceRoot(root, root.resolve("src/camera.cpp")));
-        assertEquals(preview, HuxerUIProjectService.FindResourceRoot(root, preview.resolve("src/preview.cpp")));
+        var model = HuxerUIProjectModel.Read(root);
+        assertTrue(model.primary().library());
+        assertEquals(preview, model.application().root());
+        assertTrue(model.IsExample(preview.resolve("src/preview.cpp")));
+        assertFalse(model.IsExample(root.resolve("src/camera.cpp")));
     }
 
     @Test
     void recognizesLibrariesEvenBeforeTheyHaveAPreviewShell(@TempDir Path root) throws Exception {
         WriteCMake(root, "huxerui_add_library(camera)\n");
 
-        assertEquals(HuxerUIProjectService.ProjectKind.LIBRARY, HuxerUIProjectService.FindProjectKind(root));
-        assertNull(HuxerUIProjectService.FindApplicationRoot(root));
+        var model = HuxerUIProjectModel.Read(root);
+        assertTrue(model.primary().library());
+        assertNull(model.application());
     }
 
     @Test
@@ -48,7 +53,7 @@ final class HuxerUIProjectServiceTest {
                 [targets.camera]
                 kind = "bin"
                 """);
-        assertTrue(HuxerUIProjectService.McppManifest(mcpp).contains("huxerui ="));
+        assertTrue(HuxerUIProjectModel.Read(mcpp).runnable_mcpp());
     }
 
     @Test
@@ -60,7 +65,7 @@ final class HuxerUIProjectServiceTest {
                 set(BRACKET [=[huxerui_add_library(bracket_argument)]=])
                 """);
 
-        assertEquals(HuxerUIProjectService.ProjectKind.NONE, HuxerUIProjectService.FindProjectKind(root));
+        assertNull(HuxerUIProjectModel.Read(root).primary());
     }
 
     @Test
@@ -75,10 +80,10 @@ final class HuxerUIProjectServiceTest {
                 )
                 """);
 
-        assertEquals(new HuxerUIProjectService.ResourceConfig(root.resolve("shared resources"), "widgets"),
-                HuxerUIProjectService.ReadResourceConfig(root));
+        assertEquals(new HuxerUIProjectModel.ResourceConfig(root.resolve("shared resources"), "widgets"),
+                HuxerUIProjectModel.Read(root).primary().resources());
         WriteCMake(root, "huxerui_add_app(widgets RESOURCES \"\u0024{DIRECTORY}\" RESOURCE_NAMESPACE app)");
-        assertNull(HuxerUIProjectService.ReadResourceConfig(root));
+        assertNull(HuxerUIProjectModel.Read(root).primary().resources());
     }
 
     @Test
@@ -89,13 +94,37 @@ final class HuxerUIProjectServiceTest {
         Files.createDirectories(root.resolve("resources"));
         WriteCMake(root, "add_executable(sample src/app.cpp)\n");
 
-        assertEquals(HuxerUIProjectService.ProjectKind.NONE, HuxerUIProjectService.FindProjectKind(root));
-        assertNull(HuxerUIProjectService.FindApplicationRoot(root));
+        assertNull(HuxerUIProjectModel.Read(root).primary());
+        assertNull(HuxerUIProjectModel.Read(root).application());
         assertTrue(Files.isDirectory(root.resolve(".huxerui")));
     }
 
     private static void WriteCMake(Path root, String content) throws Exception {
         Files.createDirectories(root);
         Files.writeString(root.resolve("CMakeLists.txt"), content);
+    }
+
+    @Test
+    void separatesTheApplicationAndLibraryNamespaces(@TempDir Path root) throws Exception {
+        Path example = root.resolve("examples/preview");
+        WriteCMake(root, "huxerui_add_library(widgets RESOURCES assets RESOURCE_NAMESPACE widgets)");
+        WriteCMake(example, "huxerui_add_app(sample RESOURCES res RESOURCE_NAMESPACE app)");
+        Files.createDirectories(example.resolve("platform/windows"));
+        var model = HuxerUIProjectModel.Read(root);
+        var file = example.resolve("src/app.cpp");
+        assertEquals(List.of("windows"), model.platforms());
+        assertEquals(root.resolve("assets"), model.ResourcesFor(file, "widgets").getFirst().directory());
+        assertEquals(example.resolve("res"), model.ResourcesFor(file, "app").getFirst().directory());
+        assertEquals("app", model.ResourcesFor(file, "").getFirst().namespace());
+        assertTrue(model.ResourcesFor(file, "unknown").isEmpty());
+        assertTrue(model.ResourcesFor(root.resolve("src/library.cpp"), "app").isEmpty());
+    }
+
+    @Test
+    void watchesProjectInputsWithoutInvalidatingOnBuildOutputs(@TempDir Path root) {
+        assertTrue(HuxerUIProjectModel.AffectsModel(root, root.resolve("examples/preview/platform/android")));
+        assertTrue(HuxerUIProjectModel.AffectsModel(root, root.resolve("CMakeLists.txt")));
+        assertFalse(HuxerUIProjectModel.AffectsModel(root, root.resolve("platform/android/app/build/output.apk")));
+        assertFalse(HuxerUIProjectModel.AffectsModel(root, root.resolve("src/app.cpp")));
     }
 }

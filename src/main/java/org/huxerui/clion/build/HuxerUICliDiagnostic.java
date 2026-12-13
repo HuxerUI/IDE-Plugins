@@ -10,7 +10,7 @@ import java.util.Locale;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
-record HuxerUICliDiagnostic(FilePosition position, MessageEvent.Kind kind, String message) {
+public record HuxerUICliDiagnostic(FilePosition position, MessageEvent.Kind kind, String message) {
     private static final Pattern compiler = Pattern.compile(
             "^(.+?):(\\d+)(?::(\\d+))?:\\s*(fatal error|error|warning|note):\\s*(.+)$");
     private static final Pattern msvc = Pattern.compile(
@@ -18,7 +18,7 @@ record HuxerUICliDiagnostic(FilePosition position, MessageEvent.Kind kind, Strin
     private static final Pattern cmake = Pattern.compile(
             "^CMake (Error|Warning)(?: \\([^)]+\\))? at (.+?):(\\d+)(?: \\([^)]+\\))?:\\s*(.*)$");
 
-    static @Nullable HuxerUICliDiagnostic Parse(Path root, String line) {
+    public static @Nullable HuxerUICliDiagnostic Parse(Path root, String line) {
         String text = line.strip();
         for (Pattern pattern : new Pattern[]{compiler, msvc}) {
             Matcher match = pattern.matcher(text);

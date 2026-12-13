@@ -30,6 +30,10 @@
                 implementationClass="org.huxerui.clion.editor.HuxerUIAttributeCompletionContributor"/>
         <completion.contributor language="ObjectiveC" order="first"
                 implementationClass="org.huxerui.clion.editor.HuxerUIAttributeCompletionContributor"/>
+        <lang.documentationProvider language="C++"
+                implementationClass="org.huxerui.clion.resources.HuxerUIResourceDocumentation"/>
+        <lang.documentationProvider language="ObjectiveC"
+                implementationClass="org.huxerui.clion.resources.HuxerUIResourceDocumentation"/>
         <configurationType implementation="org.huxerui.clion.run.HuxerUIConfigurationType"/>
         <editorFactoryListener implementation="org.huxerui.clion.preview.HuxerUIPreviewEditorListener"/>
         <toolWindow id="HuxerUI Preview" anchor="right" icon="/icons/preview.svg"
@@ -63,8 +67,11 @@
         </group>
         <action id="HuxerUI.RunWithWatch"
                 class="org.huxerui.clion.run.RunWithWatchAction"
-                text="HuxerUI Run with Watch" description="Rebuild and relaunch after source changes">
+                icon="AllIcons.Actions.Restart" text="HuxerUI Run with Watch" description="Rebuild and relaunch after source changes">
             <add-to-group group-id="RunMenu" anchor="last"/>
+            <add-to-group group-id="RunToolbarMainActionGroup" anchor="after"
+                          relative-to-action="RunToolbarTopLevelExecutorActionGroup"/>
+            <add-to-group group-id="ToolbarRunGroup" anchor="after" relative-to-action="RunnerActions"/>
         </action>
         <group id="HuxerUI.Build" class="org.huxerui.clion.build.HuxerUIBuildActionGroup"
                 text="HuxerUI Build and Package" popup="true">

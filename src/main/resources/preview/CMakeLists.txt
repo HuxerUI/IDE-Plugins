@@ -11,22 +11,13 @@ endif ()
 
 include(project-path.cmake)
 include(preview-sources.cmake)
+set(preview_default_includes ${HUXERUI_PREVIEW_INCLUDE_DIRS})
 include("${HUXERUI_PREVIEW_PROJECT_DIR}/preview/preview.cmake" OPTIONAL)
-
-set(host_sources src/app.cpp)
-if (NOT HUXERUI_LIBRARY_GRAPH_ONLY)
-    if (WIN32)
-        list(APPEND host_sources platform/windows/main.cpp capture-windows.cpp)
-    elseif (APPLE)
-        enable_language(OBJCXX)
-        list(APPEND host_sources platform/macos/main.cpp capture-macos.mm)
-    elseif (CMAKE_SYSTEM_NAME STREQUAL "Linux")
-        list(APPEND host_sources platform/linux/main.cpp capture-linux.cpp)
-    endif ()
-endif ()
+set(preview_extra_includes ${HUXERUI_PREVIEW_INCLUDE_DIRS})
+list(REMOVE_ITEM preview_extra_includes ${preview_default_includes})
 
 huxerui_add_app(huxerui_preview
-    SOURCES ${host_sources} ${HUXERUI_PREVIEW_SOURCES}
+    SOURCES src/app.cpp ${HUXERUI_PREVIEW_SOURCES}
     BUNDLE_NAME "HuxerUI Preview"
     BUNDLE_IDENTIFIER "${HUXERUI_PREVIEW_APP_ID}"
 )
@@ -49,17 +40,8 @@ if (HUXERUI_LIBRARY_GRAPH_ONLY)
 endif ()
 target_include_directories(huxerui_preview PRIVATE ${HUXERUI_PREVIEW_INCLUDE_DIRS})
 set_target_properties(huxerui_preview PROPERTIES CXX_EXTENSIONS OFF)
-if (APPLE)
-    set_target_properties(huxerui_preview PROPERTIES OBJCXX_STANDARD 20 OBJCXX_STANDARD_REQUIRED TRUE)
-    target_compile_options(huxerui_preview PRIVATE "$<$<COMPILE_LANGUAGE:OBJCXX>:-fobjc-arc>")
-endif ()
-if (WIN32)
-    target_link_libraries(huxerui_preview PRIVATE d3d11 windowsapp windowscodecs ole32 uuid)
-elseif (APPLE)
-    target_link_libraries(huxerui_preview PRIVATE "-framework AppKit")
-elseif (CMAKE_SYSTEM_NAME STREQUAL "Linux")
-    find_package(PkgConfig REQUIRED)
-    pkg_check_modules(PREVIEW_GTK REQUIRED IMPORTED_TARGET gtk4)
-    target_link_libraries(huxerui_preview PRIVATE PkgConfig::PREVIEW_GTK)
-endif ()
 file(GENERATE OUTPUT "${CMAKE_CURRENT_SOURCE_DIR}/preview-$<CONFIG>.txt" CONTENT "$<TARGET_FILE:huxerui_preview>")
+file(GENERATE OUTPUT "${CMAKE_CURRENT_SOURCE_DIR}/preview-dependencies-$<CONFIG>.txt"
+    CONTENT "$<JOIN:${HUXERUI_PREVIEW_SOURCES};${preview_extra_includes};${HUXERUI_PREVIEW_RESOURCE_DIR};${HUXERUI_PREVIEW_LIBRARY_RESOURCE_DIR},\n>")
+file(GENERATE OUTPUT "${CMAKE_CURRENT_SOURCE_DIR}/preview-resources.txt"
+    CONTENT "$<TARGET_PROPERTY:huxerui_preview,HUXERUI_RESOURCE_PACKAGE>")

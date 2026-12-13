@@ -10,6 +10,7 @@ import com.intellij.openapi.application.ApplicationManager;
 import com.intellij.openapi.editor.RangeMarker;
 import com.intellij.openapi.editor.colors.EditorColorsManager;
 import com.intellij.openapi.fileEditor.FileDocumentManager;
+import com.intellij.openapi.fileEditor.OpenFileDescriptor;
 import com.intellij.openapi.progress.ProcessCanceledException;
 import com.intellij.openapi.progress.ProgressIndicator;
 import com.intellij.openapi.progress.Task;
@@ -32,7 +33,6 @@ import com.intellij.ui.JBColor;
 import com.intellij.ui.components.ActionLink;
 import com.intellij.ui.components.JBLabel;
 import com.intellij.ui.components.JBPanel;
-import com.intellij.ui.components.JBPanelWithEmptyText;
 import com.intellij.ui.components.JBScrollPane;
 import com.intellij.ui.components.JBTextArea;
 import com.intellij.ui.components.JBTextField;
@@ -40,27 +40,33 @@ import com.intellij.util.ui.JBUI;
 import com.intellij.util.ui.UIUtil;
 import kotlin.Unit;
 import kotlin.coroutines.Continuation;
+import org.huxerui.clion.build.HuxerUICliDiagnostic;
 import org.huxerui.clion.project.HuxerUIProjectService;
 import org.jetbrains.annotations.NotNull;
 import org.jetbrains.annotations.Nullable;
 
+import java.awt.BorderLayout;
+import java.awt.Cursor;
+import java.awt.Font;
+import java.awt.GridLayout;
+import java.awt.event.ActionListener;
+import java.awt.event.HierarchyEvent;
+import java.awt.event.MouseAdapter;
+import java.awt.event.MouseEvent;
+import java.awt.image.BufferedImage;
+import java.nio.file.Path;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Objects;
+import javax.swing.Icon;
 import javax.swing.JButton;
 import javax.swing.JComponent;
 import javax.swing.JPanel;
 import javax.swing.SwingConstants;
+import javax.swing.SwingUtilities;
 import javax.swing.Timer;
-import java.awt.BorderLayout;
-import java.awt.Font;
-import java.awt.Graphics;
-import java.awt.Graphics2D;
-import java.awt.GridLayout;
-import java.awt.RenderingHints;
-import java.awt.event.ActionListener;
-import java.awt.event.HierarchyEvent;
-import java.awt.image.BufferedImage;
-import java.nio.file.Path;
-import java.util.List;
-import java.util.Objects;
+import javax.swing.text.BadLocationException;
 
 public final class HuxerUIPreviewToolWindowFactory implements ToolWindowFactory, DumbAware {
     private static final String window_id = "HuxerUI Preview";
@@ -130,39 +136,11 @@ public final class HuxerUIPreviewToolWindowFactory implements ToolWindowFactory,
                 (ActionListener) event -> ShowOutput(!diagnostic_pane_.isVisible()));
         private final JPanel status_row_ = new JPanel(new BorderLayout(JBUI.scale(8), 0));
         private final Timer refresh_timer_ = new Timer(250, event -> Start());
-        private final JBPanelWithEmptyText canvas_ = new JBPanelWithEmptyText() {
-            @Override
-            protected void paintComponent(Graphics graphics) {
-                super.paintComponent(graphics);
-                if (frame_ == null) {
-                    return;
-                }
-                var insets = getInsets();
-                int available_width = getWidth() - insets.left - insets.right;
-                int available_height = getHeight() - insets.top - insets.bottom;
-                if (available_width <= 0 || available_height <= 0) {
-                    return;
-                }
-                double scale = Math.min(1.0, Math.min((double) available_width / frame_.getWidth(),
-                        (double) available_height / frame_.getHeight()));
-                int width = Math.max(1, (int) (frame_.getWidth() * scale));
-                int height = Math.max(1, (int) (frame_.getHeight() * scale));
-                int x = insets.left + (available_width - width) / 2;
-                int y = insets.top + (available_height - height) / 2;
-                var drawing = (Graphics2D) graphics.create();
-                try {
-                    drawing.setRenderingHint(RenderingHints.KEY_INTERPOLATION,
-                            RenderingHints.VALUE_INTERPOLATION_BILINEAR);
-                    drawing.drawImage(frame_, x, y, width, height, null);
-                    drawing.setColor(JBColor.border());
-                    drawing.drawRect(x - 1, y - 1, width + 1, height + 1);
-                } finally {
-                    drawing.dispose();
-                }
-            }
-        };
-
-        private BufferedImage frame_;
+        private final HuxerUIPreviewCanvas canvas_ = new HuxerUIPreviewCanvas();
+        private final Map<String, String> samples_ = new HashMap<>();
+        private boolean dark_;
+        private long session_;
+        private boolean has_frame_;
         private VirtualFile source_;
         private HuxerUIPreviewCpp.Function function_;
         private RangeMarker function_anchor_;
@@ -182,27 +160,24 @@ public final class HuxerUIPreviewToolWindowFactory implements ToolWindowFactory,
             project_ = project;
             build_ = new HuxerUIPreviewBuild(project);
             root_ = Path.of(Objects.requireNonNull(project.getBasePath()));
-            var refresh = new DumbAwareAction("Refresh Preview", "Rebuild and render the current View",
-                    HuxerUIPreviewIcons.refresh) {
-                @Override
-                public @NotNull ActionUpdateThread getActionUpdateThread() {
-                    return ActionUpdateThread.EDT;
+            var refresh = PreviewAction("Refresh Preview", HuxerUIPreviewIcons.refresh, () -> {
+                if (sample_.isVisible()) {
+                    ApplySample();
+                } else {
+                    RequestRefresh(output_.isVisible());
                 }
-
-                @Override
-                public void update(@NotNull AnActionEvent event) {
-                    event.getPresentation().setEnabled(source_ != null);
+            });
+            var rebuild = PreviewAction("Rebuild Preview", AllIcons.Actions.Compile, () -> {
+                FileDocumentManager.getInstance().saveAllDocuments();
+                if (sample_.isVisible()) {
+                    ApplySample();
                 }
-
-                @Override
-                public void actionPerformed(@NotNull AnActionEvent event) {
-                    if (sample_.isVisible()) {
-                        ApplySample();
-                    } else {
-                        RequestRefresh(true);
-                    }
-                }
-            };
+                RequestRefresh(true);
+            });
+            var reset = PreviewAction("Reset View State", AllIcons.Actions.Restart, () -> {
+                ++session_;
+                RequestRefresh(false);
+            });
             var edit_sample = new DumbAwareToggleAction("Edit Sample Call", "Show the sample call editor",
                     HuxerUIPreviewIcons.arguments) {
                 @Override
@@ -229,25 +204,9 @@ public final class HuxerUIPreviewToolWindowFactory implements ToolWindowFactory,
                     }
                 }
             };
-            var clear = new DumbAwareAction("Clear Preview", "Clear the current View and stop refreshing on save",
-                    AllIcons.Actions.GC) {
-                @Override
-                public @NotNull ActionUpdateThread getActionUpdateThread() {
-                    return ActionUpdateThread.EDT;
-                }
-
-                @Override
-                public void update(@NotNull AnActionEvent event) {
-                    event.getPresentation().setEnabled(source_ != null);
-                }
-
-                @Override
-                public void actionPerformed(@NotNull AnActionEvent event) {
-                    ClearPreview();
-                }
-            };
+            var clear = PreviewAction("Clear Preview", AllIcons.Actions.GC, this::ClearPreview);
             var toolbar = ActionManager.getInstance().createActionToolbar("HuxerUI.PreviewToolbar",
-                    new DefaultActionGroup(edit_sample, refresh, clear), true);
+                    new DefaultActionGroup(edit_sample, refresh, rebuild, reset, clear), true);
             toolbar.setTargetComponent(this);
             toolbar.setReservePlaceAutoPopupIcon(false);
             toolbar.getComponent().setBorder(JBUI.Borders.empty());
@@ -260,6 +219,31 @@ public final class HuxerUIPreviewToolWindowFactory implements ToolWindowFactory,
             diagnostics_.setFont(code_font);
             diagnostics_.setEditable(false);
             diagnostics_.setLineWrap(true);
+            var links = new MouseAdapter() {
+                @Override
+                public void mouseMoved(MouseEvent event) {
+                    boolean link = DiagnosticAt(event) != null;
+                    diagnostics_.setCursor(Cursor.getPredefinedCursor(link ? Cursor.HAND_CURSOR : Cursor.TEXT_CURSOR));
+                    diagnostics_.setToolTipText(link ? "Open source" : null);
+                }
+
+                @Override
+                public void mouseClicked(MouseEvent event) {
+                    var diagnostic = DiagnosticAt(event);
+                    if (diagnostic == null || !SwingUtilities.isLeftMouseButton(event)) {
+                        return;
+                    }
+                    var position = diagnostic.position();
+                    var path = position.getFile().toPath();
+                    var file = LocalFileSystem.getInstance().findFileByNioFile(path);
+                    if (file != null) {
+                        new OpenFileDescriptor(project_, file, position.getStartLine(), position.getStartColumn())
+                                .navigate(true);
+                    }
+                }
+            };
+            diagnostics_.addMouseMotionListener(links);
+            diagnostics_.addMouseListener(links);
             diagnostic_pane_.setBorder(JBUI.Borders.customLineTop(JBColor.border()));
             diagnostic_pane_.setVisible(false);
             output_.setVisible(false);
@@ -294,7 +278,9 @@ public final class HuxerUIPreviewToolWindowFactory implements ToolWindowFactory,
             canvas_.setBorder(JBUI.Borders.empty(14));
             ShowEmptyPreview();
             add(header, BorderLayout.NORTH);
-            add(canvas_, BorderLayout.CENTER);
+            var viewport = new JBScrollPane(canvas_);
+            viewport.setBorder(JBUI.Borders.empty());
+            add(viewport, BorderLayout.CENTER);
             add(footer, BorderLayout.SOUTH);
 
             refresh_timer_.setRepeats(false);
@@ -304,22 +290,64 @@ public final class HuxerUIPreviewToolWindowFactory implements ToolWindowFactory,
                     refresh_timer_.restart();
                 }
             });
+            project.getMessageBus().connect(this).subscribe(HuxerUIProjectService.sdk_changed, () ->
+                    ApplicationManager.getApplication().invokeLater(() -> {
+                        if (!disposed_ && source_ != null) {
+                            StopPreview();
+                            RequestRefresh(true);
+                        }
+                    }));
             var connection = ApplicationManager.getApplication().getMessageBus().connect(this);
             connection.subscribe(VirtualFileManager.VFS_CHANGES, new BulkFileListener() {
                 @Override
                 public void after(@NotNull List<? extends @NotNull VFileEvent> events) {
-                    var paths = events.stream().filter(event -> event.getFileSystem() instanceof LocalFileSystem)
-                            .map(event -> Path.of(event.getPath())).toList();
+                    var paths = events.stream().flatMap(HuxerUIProjectService::ChangedPaths).toList();
                     if (!paths.isEmpty()) {
                         ApplicationManager.getApplication().invokeLater(() -> {
                             if (source_ != null && paths.stream().anyMatch(path -> path.equals(source_.toNioPath())
-                                    || Watches(root_, path))) {
+                                    || Watches(root_, path) || build_.DependsOn(path))) {
                                 RequestRefresh(true);
                             }
                         });
                     }
                 }
             });
+        }
+
+        private @Nullable HuxerUICliDiagnostic DiagnosticAt(MouseEvent event) {
+            int offset = diagnostics_.viewToModel2D(event.getPoint());
+            if (offset < 0) {
+                return null;
+            }
+            var document = diagnostics_.getDocument();
+            var lines = document.getDefaultRootElement();
+            var line = lines.getElement(lines.getElementIndex(offset));
+            try {
+                int end = Math.min(line.getEndOffset(), document.getLength());
+                String text = document.getText(line.getStartOffset(), end - line.getStartOffset());
+                return HuxerUICliDiagnostic.Parse(root_, text);
+            } catch (BadLocationException ignored) {
+                return null;
+            }
+        }
+
+        private DumbAwareAction PreviewAction(String text, Icon icon, Runnable action) {
+            return new DumbAwareAction(text, text, icon) {
+                @Override
+                public @NotNull ActionUpdateThread getActionUpdateThread() {
+                    return ActionUpdateThread.EDT;
+                }
+
+                @Override
+                public void update(@NotNull AnActionEvent event) {
+                    event.getPresentation().setEnabled(source_ != null);
+                }
+
+                @Override
+                public void actionPerformed(@NotNull AnActionEvent event) {
+                    action.run();
+                }
+            };
         }
 
         private JPanel BuildSizeControls(JComponent toolbar) {
@@ -376,6 +404,34 @@ public final class HuxerUIPreviewToolWindowFactory implements ToolWindowFactory,
             var controls = new JPanel(new BorderLayout(0, JBUI.scale(6)));
             controls.add(toolbar_row, BorderLayout.NORTH);
             controls.add(custom_row_, BorderLayout.CENTER);
+            var display = new JPanel(new GridLayout(1, 3, JBUI.scale(6), 0));
+            var zoom = new ComboBox<>(new String[]{"Fit", "25%", "50%", "75%", "100%", "150%", "200%"});
+            zoom.getAccessibleContext().setAccessibleName("Preview zoom");
+            zoom.addActionListener(event -> {
+                String choice = zoom.getItem();
+                if (choice != null) {
+                    canvas_.SetZoom(choice.equals("Fit") ? 0 : Integer.parseInt(choice.replace("%", "")) / 100.0);
+                }
+            });
+            var theme = new ComboBox<>(new String[]{"Light", "Dark"});
+            theme.getAccessibleContext().setAccessibleName("Preview theme");
+            theme.addActionListener(event -> {
+                dark_ = theme.getSelectedIndex() == 1;
+                ++session_;
+                RequestRefresh(false);
+            });
+            var rotate = new JButton("Rotate");
+            rotate.addActionListener(event -> {
+                custom_size_ = new HuxerUIPreviewSize(size_.height(), size_.width());
+                sizes_.setSelectedIndex(sizes_.getItemCount() - 1);
+                width_.setText(Integer.toString(custom_size_.width()));
+                height_.setText(Integer.toString(custom_size_.height()));
+                SetSize(custom_size_);
+            });
+            display.add(zoom);
+            display.add(theme);
+            display.add(rotate);
+            controls.add(display, BorderLayout.SOUTH);
             return controls;
         }
 
@@ -406,8 +462,9 @@ public final class HuxerUIPreviewToolWindowFactory implements ToolWindowFactory,
             custom_call_ = null;
             function_anchor_.dispose();
             function_anchor_ = null;
-            frame_ = null;
-            CancelActiveBuild();
+            has_frame_ = false;
+            canvas_.SetFrame(null, dark_);
+            StopPreview();
 
             sample_.setText("");
             signature_.setText("");
@@ -425,8 +482,9 @@ public final class HuxerUIPreviewToolWindowFactory implements ToolWindowFactory,
         }
 
         void Select(VirtualFile source, HuxerUIPreviewCpp.Function function) {
-            if (!source.equals(source_) || !function.name().equals(function_.name())
-                    || !function_anchor_.isValid() || function_anchor_.getStartOffset() != function.offset()) {
+            boolean changed = !source.equals(source_) || !function.name().equals(function_.name())
+                    || !function_anchor_.isValid() || function_anchor_.getStartOffset() != function.offset();
+            if (changed) {
                 var document = FileDocumentManager.getInstance().getDocument(source);
                 int end = function.offset() + function.name().length() - function.name().lastIndexOf("::") - 2;
                 if (document == null || end > document.getTextLength()) {
@@ -438,13 +496,14 @@ public final class HuxerUIPreviewToolWindowFactory implements ToolWindowFactory,
                 function_anchor_ = document.createRangeMarker(function.offset(), end);
                 source_ = source;
                 function_ = function;
-                custom_call_ = null;
-                frame_ = null;
+                custom_call_ = samples_.get(SampleKey());
+                has_frame_ = false;
+                canvas_.SetFrame(null, dark_);
                 ClearOutput();
                 ShowSignature(function);
-                sample_.setText(function.Call());
+                sample_.setText(custom_call_ == null ? function.Call() : custom_call_);
                 sample_row_.setVisible(true);
-                ShowSampleEditor(function.needs_sample() || !function.arguments().isEmpty());
+                ShowSampleEditor(custom_call_ != null || function.needs_sample() || !function.arguments().isEmpty());
             }
             if (function_.PreviewCall(custom_call_) == null) {
                 ShowSampleEditor(true);
@@ -459,10 +518,10 @@ public final class HuxerUIPreviewToolWindowFactory implements ToolWindowFactory,
                 } else {
                     sample_.setCaretPosition(Math.max(0, text.length() - 1));
                 }
-            } else if (frame_ == null) {
+            } else if (!has_frame_) {
                 ShowStatus("Rendering preview…");
             }
-            RequestRefresh(true);
+            RequestRefresh(changed || output_.isVisible());
         }
 
         private void ShowSignature(HuxerUIPreviewCpp.Function function) {
@@ -490,11 +549,10 @@ public final class HuxerUIPreviewToolWindowFactory implements ToolWindowFactory,
         }
 
         private void ShowStatus(String message) {
-            boolean has_frame = frame_ != null;
             status_.setIcon(null);
-            status_.setText(has_frame ? message : "");
-            status_row_.setVisible(has_frame || output_.isVisible());
-            canvas_.getEmptyText().setText(has_frame ? "" : message);
+            status_.setText(has_frame_ ? message : "");
+            status_row_.setVisible(has_frame_ || output_.isVisible());
+            canvas_.getEmptyText().setText(has_frame_ ? "" : message);
             canvas_.repaint();
         }
 
@@ -516,23 +574,37 @@ public final class HuxerUIPreviewToolWindowFactory implements ToolWindowFactory,
             ShowOutput(false);
         }
 
+        private String SampleKey() {
+            return source_.getUrl() + "#" + function_.name() + function_.signature();
+        }
+
         private void ApplySample() {
             if (source_ == null) {
                 return;
             }
             String call = sample_.getText().strip();
+            String previous = custom_call_;
             custom_call_ = call.equals(function_.Call()) ? null : call;
+            if (custom_call_ == null || call.isEmpty()) {
+                samples_.remove(SampleKey());
+            } else {
+                samples_.put(SampleKey(), custom_call_);
+            }
             if (call.isEmpty()) {
                 ClearOutput();
                 ShowStatus("Enter a sample call");
             }
-            RequestRefresh(true);
+            RequestRefresh(!Objects.equals(previous, custom_call_) || output_.isVisible());
         }
 
         private void RequestRefresh(boolean rebuild) {
             if (!disposed_ && source_ != null) {
                 if (rebuild) {
                     ++build_revision_;
+                    CancelActiveBuild();
+                    if (has_frame_) {
+                        ShowStatus("Out of date · Waiting to rebuild…");
+                    }
                 }
                 ++requested_;
                 if (isShowing()) {
@@ -551,6 +623,7 @@ public final class HuxerUIPreviewToolWindowFactory implements ToolWindowFactory,
                 return;
             }
             if (!source_.isValid() || !function_anchor_.isValid()) {
+                StopPreview();
                 ClearOutput();
                 ShowStatus("Select the View again");
                 return;
@@ -565,9 +638,11 @@ public final class HuxerUIPreviewToolWindowFactory implements ToolWindowFactory,
             String custom_call = custom_call_;
             Path source = source_.toNioPath();
             var size = size_;
+            boolean dark = dark_;
+            long session = session_;
             active_ = true;
             ClearOutput();
-            ShowStatus("Rendering preview…");
+            ShowStatus(snapshot == null ? "Rendering preview…" : has_frame_ ? "Out of date · Building…" : "Building preview…");
 
             new Task.Backgroundable(project_, "Render HuxerUI Preview", true) {
                 private BufferedImage image_;
@@ -580,13 +655,14 @@ public final class HuxerUIPreviewToolWindowFactory implements ToolWindowFactory,
                     indicator_ = indicator;
                     try {
                         if (!disposed_ && revision == requested_) {
+                            build_.StopBefore(build_revision);
                             var syntax = snapshot == null ? null : HuxerUIPreviewCpp.Parse(snapshot.toString());
                             resolved_ = syntax == null ? function : syntax.FindFunction(function.name(), function_offset);
                             if (resolved_ != null) {
                                 sample_call_ = resolved_.PreviewCall(custom_call);
                                 if (sample_call_ != null) {
                                     var inputs = new HuxerUIPreviewBuild.Inputs(source, sample_call_, build_revision);
-                                    image_ = build_.Render(inputs, size, source_saved, syntax, indicator);
+                                    image_ = build_.Render(inputs, size, dark, session, source_saved, syntax, indicator);
                                 }
                             }
                         }
@@ -614,9 +690,10 @@ public final class HuxerUIPreviewToolWindowFactory implements ToolWindowFactory,
                             ShowSampleEditor(true);
                             ShowStatus("Enter a sample call");
                         } else if (image_ == null) {
-                            ShowStatus("Save the source to refresh");
+                            ShowStatus(has_frame_ ? "Out of date · Save to refresh" : "Save the source to refresh");
                         } else {
-                            frame_ = image_;
+                            has_frame_ = true;
+                            canvas_.SetFrame(image_, dark);
                             ShowStatus(size + " logical px");
                         }
                         return;
@@ -625,11 +702,11 @@ public final class HuxerUIPreviewToolWindowFactory implements ToolWindowFactory,
                     diagnostics_.setText(message == null ? error_.toString() : message);
                     diagnostics_.setCaretPosition(diagnostics_.getDocument().getLength());
                     output_.setVisible(true);
-                    ShowStatus("Preview failed");
-                    if (frame_ != null) {
+                    ShowStatus(has_frame_ ? "Preview failed · Last successful frame" : "Preview failed");
+                    if (has_frame_) {
                         status_.setIcon(AllIcons.General.Error);
                     }
-                    ShowOutput(frame_ == null);
+                    ShowOutput(!has_frame_);
                 }
 
                 @Override
@@ -660,6 +737,12 @@ public final class HuxerUIPreviewToolWindowFactory implements ToolWindowFactory,
             ApplicationManager.getApplication().executeOnPooledThread(build_::Close);
         }
 
+        private void StopPreview() {
+            CancelActiveBuild();
+            long revision = ++build_revision_;
+            ApplicationManager.getApplication().executeOnPooledThread(() -> build_.StopBefore(revision));
+        }
+
         private void CancelActiveBuild() {
             ProgressIndicator indicator = indicator_;
             if (indicator != null) {
@@ -673,12 +756,22 @@ public final class HuxerUIPreviewToolWindowFactory implements ToolWindowFactory,
             return false;
         }
         Path relative = root.relativize(file);
+        for (Path part : relative) {
+            String name = part.toString();
+            if (name.startsWith("cmake-build-") || switch (name) {
+                case ".huxerui", ".git", ".idea", ".gradle", "dist", "build", "CMakeFiles" -> true;
+                default -> false;
+            }) {
+                return false;
+            }
+        }
         if (relative.startsWith(Path.of("examples", "preview"))) {
             return true;
         }
         return switch (relative.getName(0).toString()) {
             case "preview", "src", "include", "resources" -> true;
-            default -> relative.getNameCount() == 1 && relative.toString().equals("CMakeLists.txt");
+            default -> file.getFileName().toString().matches(".*\\.(?:cpp|cc|cxx|c\\+\\+|h|hpp|hh|hxx|inl|cmake)")
+                    || file.getFileName().toString().equals("CMakeLists.txt");
         };
     }
 

@@ -1,46 +1,55 @@
 package org.huxerui.clion.project;
 
+import com.google.gson.JsonParser;
+import com.intellij.execution.process.CapturingProcessHandler;
+import com.intellij.ide.ActivityTracker;
+import com.intellij.ide.trustedProjects.TrustedProjects;
+import com.intellij.openapi.Disposable;
 import com.intellij.openapi.application.ApplicationManager;
 import com.intellij.openapi.components.PersistentStateComponent;
 import com.intellij.openapi.components.Service;
 import com.intellij.openapi.components.State;
 import com.intellij.openapi.components.Storage;
 import com.intellij.openapi.components.StoragePathMacros;
+import com.intellij.openapi.diagnostic.Logger;
 import com.intellij.openapi.project.Project;
+import com.intellij.openapi.vfs.LocalFileSystem;
+import com.intellij.openapi.vfs.VirtualFileManager;
+import com.intellij.openapi.vfs.newvfs.BulkFileListener;
+import com.intellij.openapi.vfs.newvfs.events.VFileEvent;
+import com.intellij.openapi.vfs.newvfs.events.VFileMoveEvent;
+import com.intellij.openapi.vfs.newvfs.events.VFilePropertyChangeEvent;
+import com.intellij.util.Alarm;
+import com.intellij.util.messages.Topic;
 import com.intellij.util.xmlb.XmlSerializerUtil;
 import org.huxerui.clion.cli.HuxerUICommand;
-import org.huxerui.clion.run.DeviceOutputParser;
 import org.huxerui.clion.run.AndroidDeviceAbis;
+import org.huxerui.clion.run.DeviceOutputParser;
 import org.huxerui.clion.run.DeviceSelectorAction;
 import org.huxerui.clion.run.HuxerUIDevice;
-import org.huxerui.clion.settings.HuxerUISettings;
 import org.huxerui.clion.settings.HuxerUISettings.SdkLayout;
+import org.huxerui.clion.settings.HuxerUISettings;
 import org.jetbrains.annotations.NotNull;
 import org.jetbrains.annotations.Nullable;
 
-import java.io.IOException;
-import java.nio.file.Files;
-import java.nio.file.InvalidPathException;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Objects;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
-import java.util.regex.Pattern;
+import java.util.concurrent.atomic.AtomicLong;
+import java.util.stream.Stream;
 
 @Service(Service.Level.PROJECT)
 @State(name = "HuxerUIProject", storages = {
         @Storage(StoragePathMacros.WORKSPACE_FILE),
         @Storage(value = "huxerui.xml", deprecated = true)
 })
-public final class HuxerUIProjectService implements PersistentStateComponent<HuxerUIProjectService.StateData> {
+public final class HuxerUIProjectService implements Disposable, PersistentStateComponent<HuxerUIProjectService.StateData> {
     public static final List<String> all_platforms = List.of("android", "ios", "windows", "macos", "linux", "web");
-    private static final Pattern mcpp_runner =
-            Pattern.compile("(?m)^\\s*(?:kind|type)\\s*=\\s*[\"'](?:app|bin|exe)[\"']");
-    private static final Pattern mcpp_dependency =
-            Pattern.compile("(?m)^\\s*[\"']?(?:huxerui\\.huxerui|huxerui)[\"']?\\s*=");
-
-    enum ProjectKind { NONE, APPLICATION, LIBRARY }
+    public static final Topic<Runnable> sdk_changed =
+            Topic.create("HuxerUI SDK changed", Runnable.class);
 
     public static final class StateData {
         public String platform = "";
@@ -48,26 +57,67 @@ public final class HuxerUIProjectService implements PersistentStateComponent<Hux
         public String device_name = "";
         public String profile = "debug";
         public String sdk_home = "";
+        public boolean windows_waiting_for_msvc;
     }
 
     private final Project project_;
+    private HuxerUIProjectModel model_;
+    private final Alarm reconfigure_ = new Alarm(Alarm.ThreadToUse.SWING_THREAD, this);
     private StateData state_ = new StateData();
     private volatile List<HuxerUIDevice> devices_ = List.of();
     private volatile Path discovered_sdk_;
+    private volatile long last_refresh_;
+    private final AtomicLong discovery_id_ = new AtomicLong();
     private final AtomicBoolean refresh_scheduled_ = new AtomicBoolean();
     private final AtomicBoolean sdk_prompt_shown_ = new AtomicBoolean();
+    private final AtomicBoolean msvc_prompt_shown_ = new AtomicBoolean();
     private final AtomicBoolean task_active_ = new AtomicBoolean();
 
     public HuxerUIProjectService(Project project) {
         project_ = project;
+        ApplicationManager.getApplication().getMessageBus().connect(this).subscribe(VirtualFileManager.VFS_CHANGES,
+                new BulkFileListener() {
+                    @Override
+                    public void after(@NotNull List<? extends @NotNull VFileEvent> events) {
+                        String base = project_.getBasePath();
+                        if (base == null || events.isEmpty()) {
+                            return;
+                        }
+                        Path root = Path.of(base);
+                        if (events.stream().flatMap(HuxerUIProjectService::ChangedPaths)
+                                .anyMatch(path -> HuxerUIProjectModel.AffectsModel(root, path))) {
+                            InvalidateModel();
+                            reconfigure_.cancelAllRequests();
+                            reconfigure_.addRequest(() -> {
+                                if (!project_.isDisposed() && IsProject()) {
+                                    HuxerUIProjectStartupActivity.Start(project_);
+                                }
+                            }, 400);
+                        }
+                    }
+                });
     }
+
+    public static Stream<Path> ChangedPaths(VFileEvent event) {
+        if (!(event.getFileSystem() instanceof LocalFileSystem)) {
+            return Stream.empty();
+        }
+        String old = event instanceof VFileMoveEvent move ? move.getOldPath()
+                : event instanceof VFilePropertyChangeEvent change
+                        && change.isRename() ? change.getOldPath() : null;
+        var path = Path.of(event.getPath());
+        return old == null ? Stream.of(path) : Stream.of(path, Path.of(old));
+    }
+
+    @Override
+    public void dispose() {}
 
     public static HuxerUIProjectService Get(Project project) {
         return project.getService(HuxerUIProjectService.class);
     }
 
     @Override
-    public @Nullable StateData getState() {
+    public @NotNull StateData getState() {
         return state_;
     }
 
@@ -76,46 +126,39 @@ public final class HuxerUIProjectService implements PersistentStateComponent<Hux
         XmlSerializerUtil.copyBean(state, state_);
     }
 
+    public synchronized HuxerUIProjectModel Model() {
+        if (model_ == null) {
+            String base = project_.getBasePath();
+            model_ = base == null ? new HuxerUIProjectModel(null, null, null, false, false, List.of())
+                    : HuxerUIProjectModel.Read(Path.of(base));
+        }
+        return model_;
+    }
+
+    public synchronized void InvalidateModel() {
+        model_ = null;
+        ClearDevices();
+    }
+
     public boolean IsProject() {
         return IsCMakeProject() || IsMcppProject();
     }
 
     public boolean IsCMakeProject() {
-        String base_path = project_.getBasePath();
-        return base_path != null && FindProjectKind(Path.of(base_path)) != ProjectKind.NONE;
+        return Model().primary() != null;
     }
 
     public boolean IsMcppProject() {
-        String base_path = project_.getBasePath();
-        return base_path != null && !IsCMakeProject() && !McppManifest(Path.of(base_path)).isEmpty();
+        return Model().mcpp();
     }
 
     public boolean IsRunnableMcpp() {
-        String base_path = project_.getBasePath();
-        return base_path != null && !IsCMakeProject() && mcpp_runner.matcher(McppManifest(Path.of(base_path))).find();
-    }
-
-    static String McppManifest(Path root) {
-        try {
-            Path manifest = root.resolve("mcpp.toml");
-            if (!Files.isRegularFile(manifest) || SdkLayout.IsSource(root)) {
-                return "";
-            }
-            String content = Files.readString(manifest);
-            if (mcpp_dependency.matcher(content).find()) {
-                return content;
-            }
-            Path rules = root.resolve("build.mcpp");
-            return Files.isRegularFile(rules) && Files.readString(rules).contains("import huxerui.rules")
-                    ? content : "";
-        } catch (IOException ignored) {
-            return "";
-        }
+        return Model().runnable_mcpp();
     }
 
     public @Nullable Path ApplicationRoot() {
-        String base_path = project_.getBasePath();
-        return base_path == null ? null : FindApplicationRoot(Path.of(base_path));
+        var app = Model().application();
+        return app == null ? null : app.root();
     }
 
     public @Nullable Path SdkHome() {
@@ -130,6 +173,17 @@ public final class HuxerUIProjectService implements PersistentStateComponent<Hux
 
     public void SetSdkOverride(String home) {
         state_.sdk_home = home;
+        SdkChanged();
+    }
+
+    public void SdkChanged() {
+        ClearDevices();
+        project_.getMessageBus().syncPublisher(sdk_changed).run();
+    }
+
+    private void ClearDevices() {
+        discovery_id_.incrementAndGet();
+        last_refresh_ = 0;
         devices_ = List.of();
         discovered_sdk_ = null;
     }
@@ -152,18 +206,7 @@ public final class HuxerUIProjectService implements PersistentStateComponent<Hux
     }
 
     public List<String> EnabledPlatforms() {
-        Path root = ApplicationRoot();
-        if (root == null) {
-            return List.of();
-        }
-        Path platforms = root.resolve("platform");
-        List<String> result = new ArrayList<>();
-        for (String platform : all_platforms) {
-            if (Files.isDirectory(platforms.resolve(platform))) {
-                result.add(platform);
-            }
-        }
-        return result;
+        return Model().platforms();
     }
 
     public List<String> BuildablePlatforms() {
@@ -173,231 +216,22 @@ public final class HuxerUIProjectService implements PersistentStateComponent<Hux
                         || (host.equals("macos") && platform.equals("ios"))).toList();
     }
 
-    public static @Nullable Path FindApplicationRoot(Path project_root) {
-        ProjectKind root_kind = FindProjectKind(project_root);
-        if (root_kind == ProjectKind.APPLICATION) {
-            return project_root;
-        }
-        Path preview = project_root.resolve("examples/preview");
-        return root_kind == ProjectKind.LIBRARY && FindProjectKind(preview) == ProjectKind.APPLICATION ? preview : null;
-    }
-
-    public static @Nullable Path FindResourceRoot(Path project_root, @Nullable Path source_file) {
-        ProjectKind root_kind = FindProjectKind(project_root);
-        if (root_kind == ProjectKind.APPLICATION) {
-            return project_root;
-        }
-        if (root_kind != ProjectKind.LIBRARY) {
-            return null;
-        }
-        Path preview = project_root.resolve("examples/preview").normalize();
-        if (source_file != null && source_file.toAbsolutePath().normalize().startsWith(preview)
-                && FindProjectKind(preview) == ProjectKind.APPLICATION) {
-            return preview;
-        }
-        return project_root;
-    }
-
-    static ProjectKind FindProjectKind(Path project_root) {
-        Path cmake = project_root.resolve("CMakeLists.txt");
-        if (!Files.isRegularFile(cmake)) {
-            return ProjectKind.NONE;
-        }
-        try {
-            String content = Files.readString(cmake);
-            if (ContainsCMakeCommand(content, "huxerui_add_app")) {
-                return ProjectKind.APPLICATION;
-            }
-            if (ContainsCMakeCommand(content, "huxerui_add_library")) {
-                return ProjectKind.LIBRARY;
-            }
-            return ProjectKind.NONE;
-        } catch (IOException ignored) {
-            return ProjectKind.NONE;
-        }
-    }
-
-    static boolean ContainsCMakeCommand(String content, String command) {
-        return FindCMakeCommand(content, command) >= 0;
-    }
-
-    public record ResourceConfig(Path directory, String namespace) {}
-
-    public static @Nullable ResourceConfig ReadResourceConfig(Path root) throws IOException {
-        Path cmake = root.resolve("CMakeLists.txt");
-        if (!Files.isRegularFile(cmake)) {
-            return null;
-        }
-        String content = Files.readString(cmake);
-        int command = FindCMakeCommand(content, "huxerui_add_app");
-        if (command < 0) {
-            command = FindCMakeCommand(content, "huxerui_add_library");
-        }
-        if (command < 0) {
-            return null;
-        }
-
-        List<String> arguments = CMakeArguments(content, command + 1);
-        int resources = arguments.indexOf("RESOURCES") + 1;
-        int namespace = arguments.indexOf("RESOURCE_NAMESPACE") + 1;
-        if (resources == 0 || resources >= arguments.size() || namespace == 0 || namespace >= arguments.size()) {
-            return null;
-        }
-        String directory = arguments.get(resources);
-        String name = arguments.get(namespace);
-        if (directory.isBlank() || directory.contains("$") || directory.contains(";") || directory.contains("\\")
-                || !name.matches("[A-Za-z_][A-Za-z0-9_]*")) {
-            return null;
-        }
-        try {
-            return new ResourceConfig(root.resolve(directory).normalize(), name);
-        } catch (InvalidPathException ignored) {
-            return null;
-        }
-    }
-
-    private static List<String> CMakeArguments(String content, int start) {
-        List<String> arguments = new ArrayList<>();
-        int offset = SkipWhitespaceAndComments(content, start);
-        while (offset < content.length()) {
-            char character = content.charAt(offset);
-            if (character == ')') {
-                return arguments;
-            }
-            if (character == '(') {
-                break;
-            }
-            int end;
-            int bracket_equals = BracketEquals(content, offset);
-            if (bracket_equals >= 0) {
-                end = SkipBracket(content, offset);
-                int delimiter_length = bracket_equals + 2;
-                if (end - offset < 2 * delimiter_length) {
-                    break;
-                }
-                arguments.add(content.substring(offset + delimiter_length, end - delimiter_length));
-            } else if (character == '"') {
-                end = SkipQuoted(content, offset);
-                if (end - offset < 2) {
-                    break;
-                }
-                arguments.add(content.substring(offset + 1, end - 1));
-            } else {
-                end = offset + 1;
-                while (end < content.length() && !Character.isWhitespace(content.charAt(end))
-                        && "()#".indexOf(content.charAt(end)) < 0) {
-                    ++end;
-                }
-                arguments.add(content.substring(offset, end));
-            }
-            offset = SkipWhitespaceAndComments(content, end);
-        }
-        return List.of();
-    }
-
-    private static int FindCMakeCommand(String content, String command) {
-        int offset = 0;
-        while (offset < content.length()) {
-            char character = content.charAt(offset);
-            if (character == '#') {
-                offset = SkipComment(content, offset);
-            } else if (character == '"') {
-                offset = SkipQuoted(content, offset);
-            } else if (character == '[' && BracketEquals(content, offset) >= 0) {
-                offset = SkipBracket(content, offset);
-            } else if (IsIdentifierStart(character)) {
-                int end = offset + 1;
-                while (end < content.length() && IsIdentifierPart(content.charAt(end))) {
-                    ++end;
-                }
-                String identifier = content.substring(offset, end);
-                int next = SkipWhitespaceAndComments(content, end);
-                if (identifier.equalsIgnoreCase(command) && next < content.length() && content.charAt(next) == '(') {
-                    return next;
-                }
-                offset = end;
-            } else {
-                ++offset;
-            }
-        }
-        return -1;
-    }
-
-    private static int SkipWhitespaceAndComments(String content, int offset) {
-        int current = offset;
-        while (current < content.length()) {
-            if (Character.isWhitespace(content.charAt(current))) {
-                ++current;
-            } else if (content.charAt(current) == '#') {
-                current = SkipComment(content, current);
-            } else {
-                break;
-            }
-        }
-        return current;
-    }
-
-    private static int SkipComment(String content, int offset) {
-        if (offset + 1 < content.length() && content.charAt(offset + 1) == '['
-                && BracketEquals(content, offset + 1) >= 0) {
-            return SkipBracket(content, offset + 1);
-        }
-        int newline = content.indexOf('\n', offset + 1);
-        return newline < 0 ? content.length() : newline + 1;
-    }
-
-    private static int SkipQuoted(String content, int offset) {
-        int current = offset + 1;
-        while (current < content.length()) {
-            if (content.charAt(current) == '\\') {
-                current += 2;
-            } else if (content.charAt(current) == '"') {
-                return current + 1;
-            } else {
-                ++current;
-            }
-        }
-        return content.length();
-    }
-
-    private static int SkipBracket(String content, int offset) {
-        int equals = BracketEquals(content, offset);
-        if (equals < 0) {
-            return offset + 1;
-        }
-        String closing = "]"
-                + "=".repeat(equals) + "]";
-        int end = content.indexOf(closing, offset + equals + 2);
-        return end < 0 ? content.length() : end + closing.length();
-    }
-
-    private static int BracketEquals(String content, int offset) {
-        if (offset >= content.length() || content.charAt(offset) != '[') {
-            return -1;
-        }
-        int current = offset + 1;
-        while (current < content.length() && content.charAt(current) == '=') {
-            ++current;
-        }
-        return current < content.length() && content.charAt(current) == '[' ? current - offset - 1 : -1;
-    }
-
-    private static boolean IsIdentifierStart(char character) {
-        return character == '_' || Character.isLetter(character);
-    }
-
-    private static boolean IsIdentifierPart(char character) {
-        return character == '_' || Character.isLetterOrDigit(character);
-    }
-
     public List<HuxerUIDevice> Devices() {
         if (IsRunnableMcpp()) {
             return List.of(new HuxerUIDevice("mcpp", "", "This Computer", "ready"));
         }
-        if (Objects.equals(SdkCli(), discovered_sdk_) && !devices_.isEmpty()) {
-            return devices_;
+        var devices = Objects.equals(SdkCli(), discovered_sdk_) && !devices_.isEmpty()
+                ? devices_ : ImmediateRunDevices(EnabledPlatforms(), HostPlatformId());
+        return RunTargets(devices, state_.windows_waiting_for_msvc);
+    }
+
+    static List<HuxerUIDevice> RunTargets(List<HuxerUIDevice> devices, boolean waiting_for_msvc) {
+        if (!waiting_for_msvc) {
+            return devices;
         }
-        return ImmediateRunDevices(EnabledPlatforms(), HostPlatformId());
+        return devices.stream().map(device -> device.platform().equals("windows") && device.id().equals("local")
+                ? new HuxerUIDevice(device.platform(), device.id(), device.name(), "MSVC x64 required")
+                : device).toList();
     }
 
     boolean MarkSdkPromptShown() {
@@ -408,10 +242,21 @@ public final class HuxerUIProjectService implements PersistentStateComponent<Hux
         sdk_prompt_shown_.set(false);
     }
 
+    boolean ShouldPromptForMsvc() {
+        boolean missing = state_.windows_waiting_for_msvc
+                && HuxerUIWindowsToolchain.Required(HostPlatformId(), EnabledPlatforms());
+        return !msvc_prompt_shown_.getAndSet(missing) && missing;
+    }
+
+    public boolean IsDiscovering() {
+        return refresh_scheduled_.get();
+    }
+
     public void EnsureDevicesLoaded() {
         Path cli = SdkCli();
-        if (cli == null || cli.equals(discovered_sdk_)
-                || !com.intellij.ide.trustedProjects.TrustedProjects.isProjectTrusted(project_)
+        if (cli == null || (cli.equals(discovered_sdk_) && last_refresh_ != 0
+                && System.nanoTime() - last_refresh_ < TimeUnit.SECONDS.toNanos(10))
+                || !TrustedProjects.isProjectTrusted(project_)
                 || !refresh_scheduled_.compareAndSet(false, true)) {
             return;
         }
@@ -420,16 +265,21 @@ public final class HuxerUIProjectService implements PersistentStateComponent<Hux
                 if (!project_.isDisposed()) {
                     RefreshDevices();
                 }
-            } catch (Exception ignored) {
-                // Explicit refresh reports diagnostics; automatic discovery remains non-intrusive.
+            } catch (Exception error) {
+                Logger.getInstance(HuxerUIProjectService.class)
+                        .debug("Device discovery failed", error);
             } finally {
                 refresh_scheduled_.set(false);
+                if (!project_.isDisposed() && !cli.equals(SdkCli())) {
+                    EnsureDevicesLoaded();
+                }
             }
         });
     }
 
     public List<HuxerUIDevice> RefreshDevices() throws Exception {
         HuxerUICommand.RequireTrusted(project_);
+        long request = discovery_id_.incrementAndGet();
         Path home = SdkHome();
         Path cli = home == null ? null : SdkLayout.FindCli(home);
         Path root = ApplicationRoot();
@@ -439,6 +289,21 @@ public final class HuxerUIProjectService implements PersistentStateComponent<Hux
             return result;
         }
         Exception failure = null;
+        if (enabled.contains("web")) {
+            result.removeIf(device -> device.platform().equals("web"));
+            try {
+                var command = HuxerUICommand.Create(home, cli, root,
+                        List.of("doctor", "web", "--operation", "run", "--json"));
+                var output = new CapturingProcessHandler(command).runProcess(30_000);
+                if (output.getExitCode() != 1 || output.getStdout().isBlank()) {
+                    HuxerUICommand.RequireSuccess(output);
+                }
+                result.add(WebDevice(output.getStdout()));
+            } catch (Exception error) {
+                result.add(new HuxerUIDevice("web", "chrome", "Chrome", "check failed"));
+                failure = error;
+            }
+        }
         for (String platform : List.of("android", "ios")) {
             if (!enabled.contains(platform)) {
                 continue;
@@ -448,6 +313,7 @@ public final class HuxerUIProjectService implements PersistentStateComponent<Hux
                         HuxerUICommand.Capture(home, cli, root, List.of("devices", platform)).getStdout());
                 result.addAll(platform.equals("android") ? AndroidDeviceAbis.Load(home, cli, root, devices) : devices);
             } catch (Exception error) {
+                result.add(new HuxerUIDevice(platform, "", "Device discovery failed", "unavailable"));
                 if (failure == null) {
                     failure = error;
                 } else {
@@ -455,19 +321,47 @@ public final class HuxerUIProjectService implements PersistentStateComponent<Hux
                 }
             }
         }
+        final boolean success = failure == null;
         List<HuxerUIDevice> discovered = List.copyOf(result);
         ApplicationManager.getApplication().invokeLater(() -> {
-            if (!project_.isDisposed() && cli.equals(SdkCli())) {
+            if (!project_.isDisposed() && request == discovery_id_.get() && cli.equals(SdkCli())) {
                 devices_ = discovered;
                 discovered_sdk_ = cli;
-                DeviceSelectorAction.SyncRunConfigurations(project_, discovered);
-                com.intellij.ide.ActivityTracker.getInstance().inc();
+                last_refresh_ = success ? System.nanoTime() : 0;
+                DeviceSelectorAction.SyncRunConfigurations(project_, Devices());
+                ActivityTracker.getInstance().inc();
             }
         });
         if (failure != null) {
             throw failure;
         }
         return discovered;
+    }
+
+    static HuxerUIDevice WebDevice(String report) {
+        var targets = JsonParser.parseString(report).getAsJsonObject().getAsJsonArray("targets");
+        var target = targets.get(0).getAsJsonObject();
+        if (!"web".equals(target.get("platform").getAsString())) {
+            throw new IllegalArgumentException("Unexpected SDK response for Web");
+        }
+        return new HuxerUIDevice("web", "chrome", "Chrome",
+                target.get("ready").getAsBoolean() ? "ready" : "toolchain required");
+    }
+
+    public @Nullable String DeviceProblem(String platform, String id) {
+        if (discovered_sdk_ == null || id.isBlank() || id.equals("local")) {
+            return null;
+        }
+        for (var device : devices_) {
+            if (platform.equals(device.platform()) && id.equals(device.id())) {
+                if (device.IsReady()) {
+                    return null;
+                }
+                return platform.equals("web") ? "Web is unavailable. Check Tools | HuxerUI | Toolchain."
+                        : "Device is " + device.state() + ". Refresh Devices in Run Target.";
+            }
+        }
+        return "The saved device is disconnected. Refresh Devices in Run Target.";
     }
 
     public void SelectDevice(HuxerUIDevice device) {
@@ -499,7 +393,7 @@ public final class HuxerUIProjectService implements PersistentStateComponent<Hux
             devices.add(new HuxerUIDevice(host_platform, "local", "This Computer", "ready"));
         }
         if (platforms.contains("web")) {
-            devices.add(new HuxerUIDevice("web", "chrome", "Chrome", "ready"));
+            devices.add(new HuxerUIDevice("web", "chrome", "Chrome", "checking"));
         }
         return List.copyOf(devices);
     }

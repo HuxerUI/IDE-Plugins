@@ -2,7 +2,7 @@ package org.huxerui.clion.preview;
 
 import com.intellij.openapi.progress.ProgressIndicator;
 import com.intellij.openapi.util.io.FileUtil;
-import org.huxerui.clion.project.HuxerUIProjectService;
+import org.huxerui.clion.project.HuxerUIProjectModel;
 import org.jetbrains.annotations.Nullable;
 
 import java.io.IOException;
@@ -16,12 +16,15 @@ import java.util.UUID;
 final class HuxerUIPreviewSources {
     private HuxerUIPreviewSources() {}
 
-    static void Write(Path app, Path root, Path selected, String call, @Nullable HuxerUIPreviewCpp selected_syntax,
+    static void Write(Path app, HuxerUIProjectModel model, Path selected, String call, @Nullable HuxerUIPreviewCpp selected_syntax,
             ProgressIndicator indicator) throws IOException {
-        Path resource_root = HuxerUIProjectService.FindResourceRoot(root, selected);
-        if (resource_root == null) {
-            resource_root = root;
+        Path root = model.root();
+        var primary = model.primary();
+        if (primary == null) {
+            throw new IOException("The selected file no longer belongs to a HuxerUI CMake project.");
         }
+        var owner = model.IsExample(selected) ? model.application() : primary;
+        Path resource_root = owner.root();
         Set<Path> sources = new LinkedHashSet<>();
         AddSources(root.resolve("src"), sources);
         if (!resource_root.equals(root)) {
@@ -30,9 +33,9 @@ final class HuxerUIPreviewSources {
         sources.add(selected);
 
         StringBuilder manifest = new StringBuilder();
-        AddResourceConfig(manifest, resource_root, "HUXERUI_PREVIEW_RESOURCE");
+        AddResourceConfig(manifest, owner.resources(), "HUXERUI_PREVIEW_RESOURCE");
         if (!resource_root.equals(root)) {
-            AddResourceConfig(manifest, root, "HUXERUI_PREVIEW_LIBRARY_RESOURCE");
+            AddResourceConfig(manifest, primary.resources(), "HUXERUI_PREVIEW_LIBRARY_RESOURCE");
         }
         manifest.append("set(HUXERUI_PREVIEW_SOURCES\n");
         for (Path source : sources) {
@@ -71,8 +74,8 @@ final class HuxerUIPreviewSources {
         WriteIfChanged(app.resolve("preview-sources.cmake"), manifest.toString());
     }
 
-    private static void AddResourceConfig(StringBuilder manifest, Path root, String prefix) throws IOException {
-        var resources = HuxerUIProjectService.ReadResourceConfig(root);
+    private static void AddResourceConfig(StringBuilder manifest,
+            @Nullable HuxerUIProjectModel.ResourceConfig resources, String prefix) {
         if (resources != null) {
             manifest.append("set(").append(prefix).append("_DIR ").append(CMakePath(resources.directory())).append(")\n");
             manifest.append("set(").append(prefix).append("_NAMESPACE ").append(resources.namespace()).append(")\n");

@@ -28,4 +28,13 @@ final class HuxerUIAttributeCompletionContributorTest {
         assertNull(HuxerUIAttributeCompletionContributor.FindPrefix("[[nodiscard", "[[nodiscard".length()));
         assertNull(HuxerUIAttributeCompletionContributor.FindPrefix("[[hu\n", "[[hu\n".length()));
     }
+
+    @Test
+    void handlesUnqualifiedComposableAndSpaces() {
+        assertEquals(new HuxerUIAttributeCompletionContributor.AttributePrefix("com", "huxerui::composable"),
+                HuxerUIAttributeCompletionContributor.FindPrefix("[[com", 5));
+        String text = "[[ huxerui :: comp";
+        assertEquals(new HuxerUIAttributeCompletionContributor.AttributePrefix("comp", "composable"),
+                HuxerUIAttributeCompletionContributor.FindPrefix(text, text.length()));
+    }
 }

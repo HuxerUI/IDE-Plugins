@@ -1,79 +1,164 @@
 package org.huxerui.clion.resources;
 
-import com.intellij.openapi.editor.Document;
+import com.intellij.openapi.Disposable;
+import com.intellij.openapi.application.ApplicationManager;
+import com.intellij.openapi.components.Service;
+import com.intellij.openapi.editor.EditorFactory;
+import com.intellij.openapi.editor.event.DocumentEvent;
+import com.intellij.openapi.editor.event.DocumentListener;
 import com.intellij.openapi.fileEditor.FileDocumentManager;
+import com.intellij.openapi.progress.ProgressManager;
 import com.intellij.openapi.project.Project;
 import com.intellij.openapi.vfs.LocalFileSystem;
 import com.intellij.openapi.vfs.VfsUtilCore;
 import com.intellij.openapi.vfs.VirtualFile;
+import com.intellij.openapi.vfs.VirtualFileManager;
+import com.intellij.openapi.vfs.newvfs.BulkFileListener;
+import com.intellij.openapi.vfs.newvfs.events.VFileEvent;
 import org.huxerui.clion.project.HuxerUIProjectService;
+import org.jetbrains.annotations.NotNull;
 import org.jetbrains.annotations.Nullable;
 
+import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.Comparator;
+import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
+import java.util.Set;
+import java.util.TreeMap;
+import java.util.function.BinaryOperator;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
-final class HuxerUIResourceIndex {
+@Service(Service.Level.PROJECT)
+public final class HuxerUIResourceIndex implements Disposable {
     private static final Pattern string_entry = Pattern.compile("(?m)^\\s*([^#=\\r\\n]+?)\\s*=");
 
-    private HuxerUIResourceIndex() {}
+    record Entry(String identifier, VirtualFile file, int offset, String value) {}
+    record ParsedEntry(String identifier, int offset, String value) {}
 
-    record Entry(String identifier, VirtualFile file, int offset) {}
+    private final Map<Path, Catalog> catalogs_ = new HashMap<>();
 
-    record ParsedEntry(String identifier, int offset) {}
+    public HuxerUIResourceIndex() {
+        ApplicationManager.getApplication().getMessageBus().connect(this).subscribe(VirtualFileManager.VFS_CHANGES,
+                new BulkFileListener() {
+                    @Override
+                    public void after(@NotNull List<? extends @NotNull VFileEvent> events) {
+                        events.stream().flatMap(HuxerUIProjectService::ChangedPaths)
+                                .forEach(HuxerUIResourceIndex.this::Invalidate);
+                    }
+                });
+        EditorFactory.getInstance().getEventMulticaster().addDocumentListener(new DocumentListener() {
+            @Override
+            public void documentChanged(@NotNull DocumentEvent event) {
+                VirtualFile file = FileDocumentManager.getInstance().getFile(event.getDocument());
+                if (file != null && file.isInLocalFileSystem() && file.getName().endsWith(".properties")) {
+                    Invalidate(file.toNioPath());
+                }
+            }
+        }, this);
+    }
 
-    static List<Entry> Find(Project project, String kind, @Nullable VirtualFile source_file) {
-        String base_path = project.getBasePath();
-        if (base_path == null) {
-            return List.of();
-        }
-        VirtualFile project_root = LocalFileSystem.getInstance().findFileByNioFile(Path.of(base_path));
-        if (project_root == null) {
-            return List.of();
-        }
-        VirtualFile resource_owner = FindResourceOwner(project_root, source_file);
-        if (resource_owner == null) {
-            return List.of();
-        }
-        VirtualFile resource_root = resource_owner.findFileByRelativePath("resources/" + kind);
-        if (resource_root == null || !resource_root.isDirectory()) {
-            return List.of();
-        }
+    @Override
+    public void dispose() {}
 
-        List<Entry> result = new ArrayList<>();
-        VfsUtilCore.iterateChildrenRecursively(resource_root, null, file -> {
-            if (file.isDirectory()) {
+    private synchronized void Invalidate(Path path) {
+        catalogs_.entrySet().removeIf(item -> {
+            Path root = item.getKey();
+            if (root.startsWith(path)) {
                 return true;
             }
-            String relative = VfsUtilCore.getRelativePath(file, resource_root, '/');
-            if (relative == null) {
-                return true;
-            }
-            String content = "";
-            if (kind.equals("strings")) {
-                Document document = FileDocumentManager.getInstance().getDocument(file);
-                if (document == null) {
+            if (path.startsWith(root)) {
+                var catalog = item.getValue();
+                if (catalog.dirty_.contains(path)) {
+                    return false;
+                }
+                if (catalog.files_.remove(path) == null && !Files.isRegularFile(path)) {
                     return true;
+                }
+                catalog.dirty_.add(path);
+            }
+            return false;
+        });
+    }
+
+    static Map<String, Entry> Find(Project project, ResourceReference reference, @Nullable VirtualFile source_file) {
+        var model = HuxerUIProjectService.Get(project).Model();
+        if (source_file == null || !source_file.isInLocalFileSystem() || model.primary() == null) {
+            return Map.of();
+        }
+        var configs = model.ResourcesFor(source_file.toNioPath(), reference.namespace());
+        if (configs.size() != 1) {
+            return Map.of();
+        }
+        Path root = configs.getFirst().directory().resolve(reference.kind());
+        return project.getService(HuxerUIResourceIndex.class).Entries(root, reference.kind());
+    }
+
+    private synchronized Map<String, Entry> Entries(Path root, String kind) {
+        var catalog = catalogs_.get(root);
+        if (catalog == null) {
+            VirtualFile directory = LocalFileSystem.getInstance().findFileByNioFile(root);
+            if (directory == null || !directory.isDirectory()) {
+                return Map.of();
+            }
+            var loaded = new Catalog();
+            VfsUtilCore.iterateChildrenRecursively(directory, null, file -> {
+                ProgressManager.checkCanceled();
+                if (!file.isDirectory()) {
+                    loaded.Read(root, kind, file);
+                }
+                return true;
+            });
+            catalog = loaded;
+            catalogs_.put(root, catalog);
+        } else if (catalog.dirty_.isEmpty()) {
+            return catalog.entries_;
+        }
+        for (var path : catalog.dirty_) {
+            var file = LocalFileSystem.getInstance().findFileByNioFile(path);
+            if (file != null && !file.isDirectory()) {
+                catalog.Read(root, kind, file);
+            }
+        }
+        var sorted = new TreeMap<String, Entry>();
+        Comparator<Entry> order = Comparator
+                .comparingInt((Entry entry) -> NavigationPriority(kind, entry.file().getName()))
+                .thenComparing(entry -> entry.file().getPath());
+        for (var entries : catalog.files_.values()) {
+            for (var entry : entries) {
+                sorted.merge(entry.identifier(), entry, BinaryOperator.minBy(order));
+            }
+        }
+        catalog.entries_ = Collections.unmodifiableMap(sorted);
+        catalog.dirty_.clear();
+        return catalog.entries_;
+    }
+
+    private static final class Catalog {
+        final Map<Path, List<Entry>> files_ = new HashMap<>();
+        final Set<Path> dirty_ = new HashSet<>();
+        Map<String, Entry> entries_ = Map.of();
+
+        void Read(Path root, String kind, VirtualFile file) {
+            String content = "";
+            if (kind.equals("strings") && file.getName().endsWith(".properties")) {
+                var document = FileDocumentManager.getInstance().getDocument(file);
+                if (document == null) {
+                    return;
                 }
                 content = document.getText();
             }
-            for (ParsedEntry entry : ParseFile(kind, relative, content)) {
-                result.add(new Entry(entry.identifier(), file, entry.offset()));
-            }
-            return true;
-        });
-        result.sort(Comparator.comparing(entry -> entry.file().getPath()));
-        return List.copyOf(result);
-    }
-
-    static @Nullable Entry SelectNavigationEntry(List<Entry> entries, String kind) {
-        return entries.stream().min(Comparator
-                .comparingInt((Entry entry) -> NavigationPriority(kind, entry.file().getName()))
-                .thenComparing(entry -> entry.file().getPath())).orElse(null);
+            Path path = file.toNioPath();
+            var entries = ParseFile(kind, root.relativize(path).toString().replace('\\', '/'), content);
+            files_.put(path, entries.stream().map(entry ->
+                    new Entry(entry.identifier(), file, entry.offset(), entry.value())).toList());
+        }
     }
 
     static int NavigationPriority(String kind, String file_name) {
@@ -87,20 +172,6 @@ final class HuxerUIResourceIndex {
         return 0;
     }
 
-    private static @Nullable VirtualFile FindResourceOwner(
-            VirtualFile project_root, @Nullable VirtualFile source_file) {
-        Path root_path = project_root.toNioPath();
-        Path resource_path =
-                HuxerUIProjectService.FindResourceRoot(root_path, source_file == null ? null : source_file.toNioPath());
-        if (resource_path == null) {
-            return null;
-        }
-        Path relative = root_path.relativize(resource_path);
-        return relative.toString().isEmpty()
-                ? project_root
-                : project_root.findFileByRelativePath(relative.toString().replace('\\', '/'));
-    }
-
     static List<ParsedEntry> ParseFile(String kind, String relative, String content) {
         if (kind.equals("strings")) {
             if (!relative.endsWith(".properties")) {
@@ -109,8 +180,13 @@ final class HuxerUIResourceIndex {
             List<ParsedEntry> result = new ArrayList<>();
             Matcher entries = string_entry.matcher(content);
             while (entries.find()) {
+                int end = content.indexOf('\n', entries.end());
+                String value = content.substring(entries.end(), end < 0 ? content.length() : end).strip();
+                if (value.length() >= 2 && value.startsWith("\"") && value.endsWith("\"")) {
+                    value = value.substring(1, value.length() - 1);
+                }
                 result.add(new ParsedEntry(
-                        ResourceNameCodec.Identifier(entries.group(1).trim()), entries.start(1)));
+                        ResourceNameCodec.Identifier(entries.group(1).trim()), entries.start(1), value));
             }
             return List.copyOf(result);
         }
@@ -121,10 +197,10 @@ final class HuxerUIResourceIndex {
                 return List.of();
             }
             return List.of(new ParsedEntry(
-                    ResourceNameCodec.Identifier(ResourceNameCodec.ImageLogicalName(relative)), 0));
+                    ResourceNameCodec.Identifier(ResourceNameCodec.ImageLogicalName(relative)), 0, ""));
         }
         if (kind.equals("raw")) {
-            return List.of(new ParsedEntry(ResourceNameCodec.Identifier(relative), 0));
+            return List.of(new ParsedEntry(ResourceNameCodec.Identifier(relative), 0, ""));
         }
         return List.of();
     }

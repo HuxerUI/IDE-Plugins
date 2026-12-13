@@ -23,8 +23,9 @@ public final class RunWithWatchAction extends DumbAwareAction {
         HuxerUIProjectService service = project == null ? null : HuxerUIProjectService.Get(project);
         boolean visible = service != null && service.ApplicationRoot() != null;
         event.getPresentation().setVisible(visible);
-        event.getPresentation().setEnabled(visible && TrustedProjects.isProjectTrusted(project) && !service.HasActiveTask()
-                && service.SdkCli() != null && DeviceSelectorAction.ActiveDevice(project, service.Devices()) != null);
+        var target = visible ? DeviceSelectorAction.ActiveDevice(project, service.Devices()) : null;
+        event.getPresentation().setEnabled(target != null && target.IsReady() && TrustedProjects.isProjectTrusted(project)
+                && !service.HasActiveTask() && service.SdkCli() != null);
     }
 
     @Override
@@ -35,7 +36,7 @@ public final class RunWithWatchAction extends DumbAwareAction {
         }
         HuxerUIProjectService service = HuxerUIProjectService.Get(project);
         HuxerUIDevice device = DeviceSelectorAction.ActiveDevice(project, service.Devices());
-        if (device == null) {
+        if (device == null || !device.IsReady()) {
             return;
         }
         RunManager manager = RunManager.getInstance(project);
@@ -47,6 +48,8 @@ public final class RunWithWatchAction extends DumbAwareAction {
         configuration.SetDeviceId(device.id());
         if (current != null && current.getConfiguration() instanceof HuxerUIRunConfiguration selected) {
             configuration.SetBuildOptions(selected.BuildOptions());
+        } else {
+            configuration.SetBuildOptions(HuxerUICMakeRunConfiguration.WatchOptions(project));
         }
         configuration.SetWatch(true);
         ProgramRunnerUtil.executeConfiguration(settings, DefaultRunExecutor.getRunExecutorInstance());

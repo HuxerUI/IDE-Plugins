@@ -2,15 +2,16 @@ package org.huxerui.clion.settings;
 
 import com.intellij.openapi.fileChooser.FileChooserDescriptorFactory;
 import com.intellij.openapi.options.Configurable;
+import com.intellij.openapi.options.ConfigurationException;
 import com.intellij.openapi.ui.TextFieldWithBrowseButton;
 import com.intellij.ui.components.JBLabel;
 import com.intellij.util.ui.FormBuilder;
 import org.jetbrains.annotations.Nls;
 import org.jetbrains.annotations.Nullable;
 
+import java.util.Objects;
 import javax.swing.JComponent;
 import javax.swing.JPanel;
-import java.util.Objects;
 
 public final class HuxerUIConfigurable implements Configurable {
     private TextFieldWithBrowseButton sdk_home_;
@@ -41,8 +42,12 @@ public final class HuxerUIConfigurable implements Configurable {
     }
 
     @Override
-    public void apply() {
-        HuxerUISettings.getInstance().SetSdkHome(sdk_home_.getText());
+    public void apply() throws ConfigurationException {
+        String home = sdk_home_.getText().strip();
+        if (!home.isEmpty() && HuxerUISettings.SdkLayout.ValidHome(home) == null) {
+            throw new ConfigurationException("Choose a HuxerUI SDK or source checkout.");
+        }
+        HuxerUISettings.getInstance().SetSdkHome(home);
     }
 
     @Override

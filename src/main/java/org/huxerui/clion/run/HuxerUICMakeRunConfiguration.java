@@ -3,24 +3,21 @@ package org.huxerui.clion.run;
 import com.intellij.execution.RunManager;
 import com.intellij.execution.RunnerAndConfigurationSettings;
 import com.intellij.openapi.project.Project;
+import com.intellij.util.execution.ParametersListUtil;
+import com.jetbrains.cidr.cpp.cmake.CMakeSettings;
+import com.jetbrains.cidr.cpp.cmake.workspace.CMakeWorkspace;
 import com.jetbrains.cidr.cpp.execution.CMakeAppRunConfiguration;
 import com.jetbrains.cidr.cpp.execution.CMakeAppRunConfigurationType;
+import org.huxerui.clion.cli.HuxerUIBuildOptions;
+import org.huxerui.clion.project.HuxerUIProjectModel;
 import org.huxerui.clion.project.HuxerUIProjectService;
 import org.jdom.Element;
 import org.jetbrains.annotations.Nullable;
 
-import java.io.IOException;
-import java.nio.file.Files;
 import java.nio.file.Path;
-import java.util.regex.Matcher;
-import java.util.regex.Pattern;
+import java.util.Locale;
 
 final class HuxerUICMakeRunConfiguration {
-    private static final Pattern project_expression = Pattern.compile(
-            "(?mi)^\\s*project\\s*\\(\\s*([A-Za-z_][A-Za-z0-9_.+-]*)");
-    private static final Pattern target_expression = Pattern.compile(
-            "(?mi)^\\s*huxerui_add_app\\s*\\(\\s*([A-Za-z_][A-Za-z0-9_.+-]*)");
-
     private HuxerUICMakeRunConfiguration() {}
 
     static @Nullable RunnerAndConfigurationSettings Ensure(
@@ -31,29 +28,21 @@ final class HuxerUICMakeRunConfiguration {
         if (!device.id().equals("local") || !device.platform().equals(HuxerUIProjectService.HostPlatformId())) {
             return null;
         }
-        Path root = HuxerUIProjectService.Get(project).ApplicationRoot();
-        if (root == null) {
-            return null;
-        }
-        CMakeIdentity identity;
-        try {
-            identity = ParseCMakeIdentity(Files.readString(root.resolve("CMakeLists.txt")));
-        } catch (IOException error) {
-            return null;
-        }
+        CMakeIdentity identity = Resolve(project);
         if (identity == null) {
             return null;
         }
 
         String name = DeviceSelectorAction.ConfigurationName(device);
         RunnerAndConfigurationSettings existing = manager.getAllSettings().stream()
-                .filter(item -> item.getName().equals(name)
-                        && item.getConfiguration() instanceof CMakeAppRunConfiguration)
+                .filter(item -> item.getConfiguration() instanceof CMakeAppRunConfiguration configuration
+                        && (item.getName().equals(name) && HasTarget(configuration, identity)
+                            || Matches(configuration, identity)))
                 .findFirst()
                 .orElse(null);
         if (existing != null) {
             var configuration = (CMakeAppRunConfiguration) existing.getConfiguration();
-            if (identity.target().equals(configuration.getExplicitBuildTargetName())
+            if (existing.getName().equals(name) && identity.target().equals(configuration.getExplicitBuildTargetName())
                     && Configure(configuration, identity, null)) {
                 manager.addConfiguration(existing);
             }
@@ -61,19 +50,103 @@ final class HuxerUICMakeRunConfiguration {
         }
 
         RunnerAndConfigurationSettings created = manager.createConfiguration(
-                name, CMakeAppRunConfigurationType.getInstance().getFactory());
-        Configure((CMakeAppRunConfiguration) created.getConfiguration(), identity, name + " Debug");
+                manager.suggestUniqueName(name, CMakeAppRunConfigurationType.getInstance()),
+                CMakeAppRunConfigurationType.getInstance().getFactory());
+        if (!Configure((CMakeAppRunConfiguration) created.getConfiguration(), identity, name + " Debug")) {
+            return null;
+        }
         manager.addConfiguration(created);
         return created;
     }
 
     static @Nullable CMakeIdentity ParseCMakeIdentity(String cmake) {
-        Matcher project = project_expression.matcher(cmake);
-        Matcher target = target_expression.matcher(cmake);
-        if (!project.find() || !target.find()) {
+        return Identity(HuxerUIProjectModel.ParseTarget(Path.of("."), cmake));
+    }
+
+    private static @Nullable CMakeIdentity Identity(@Nullable HuxerUIProjectModel.Target target) {
+        return target == null || target.library() || target.name().isEmpty() || target.project().isEmpty()
+                ? null : new CMakeIdentity(target.project(), target.name());
+    }
+
+    private static @Nullable CMakeIdentity Resolve(Project project) {
+        var app = HuxerUIProjectService.Get(project).Model().application();
+        if (app == null) {
             return null;
         }
-        return new CMakeIdentity(project.group(1), target.group(1));
+        var candidates = CMakeWorkspace.getInstance(project).getModelTargets().stream()
+                .filter(target -> target.isExecutable()
+                        && (app.project().isEmpty() || app.project().equals(target.getProjectName()))
+                        && (app.name().isEmpty() || app.name().equals(target.getName())))
+                .map(target -> new CMakeIdentity(target.getProjectName(), target.getName())).distinct().toList();
+        return candidates.size() == 1 ? candidates.getFirst() : Identity(app);
+    }
+
+    static boolean IsApplication(Project project, CMakeAppRunConfiguration configuration) {
+        var identity = Resolve(project);
+        return identity != null && HasTarget(configuration, identity);
+    }
+
+    private static boolean Matches(CMakeAppRunConfiguration configuration, CMakeIdentity identity) {
+        var target = configuration.getCMakeTarget();
+        return target != null && identity.target().equals(target.getName())
+                && identity.project().equals(target.getProjectName());
+    }
+
+    private static boolean HasTarget(CMakeAppRunConfiguration configuration, CMakeIdentity identity) {
+        if (Matches(configuration, identity)) {
+            return true;
+        }
+        try {
+            var state = new Element("configuration");
+            configuration.writeExternal(state);
+            return identity.project().equals(state.getAttributeValue("RUN_TARGET_PROJECT_NAME"))
+                    && identity.target().equals(state.getAttributeValue("RUN_TARGET_NAME"));
+        } catch (com.intellij.openapi.util.WriteExternalException ignored) {
+            return false;
+        }
+    }
+
+    static HuxerUIBuildOptions WatchOptions(Project project) {
+        var selected = CMakeAppRunConfiguration.getSelectedBuildProfile(project);
+        if (selected != null) {
+            for (var profile : CMakeSettings.getInstance(project).getProfiles()) {
+                if (profile.getName().equals(selected.getProfileName())) {
+                    return WatchOptions(profile.getBuildType(), profile.getGenerationOptions());
+                }
+            }
+        }
+        return new HuxerUIBuildOptions("debug");
+    }
+
+    static HuxerUIBuildOptions WatchOptions(String type, @Nullable String options) {
+        String optimization = "";
+        String lto = "";
+        for (String option : ParametersListUtil.parse(options == null ? "" : options)) {
+            int separator = option.indexOf('=');
+            if (separator < 0 || !option.startsWith("-D")) {
+                continue;
+            }
+            String name = option.substring(2, separator).split(":", 2)[0];
+            String value = option.substring(separator + 1).toLowerCase(Locale.ROOT);
+            if (name.equals("HUXERUI_OPTIMIZATION")) {
+                optimization = switch (value) {
+                    case "minsize", "size", "default" -> value;
+                    default -> "";
+                };
+            } else if (name.equals("HUXERUI_ENABLE_LTO")) {
+                lto = switch (value) {
+                    case "on", "true", "1", "yes" -> "on";
+                    case "off", "false", "0", "no" -> "off";
+                    default -> "";
+                };
+            }
+        }
+        return new HuxerUIBuildOptions(CliConfiguration(type), "", optimization, lto);
+    }
+
+    static String CliConfiguration(String type) {
+        return "Release".equalsIgnoreCase(type) || "RelWithDebInfo".equalsIgnoreCase(type)
+                || "MinSizeRel".equalsIgnoreCase(type) ? "release" : "debug";
     }
 
     private static boolean Configure(CMakeAppRunConfiguration configuration, CMakeIdentity identity,

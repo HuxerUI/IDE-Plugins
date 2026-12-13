@@ -7,22 +7,12 @@ import com.intellij.codeInsight.completion.CompletionResultSet;
 import com.intellij.codeInsight.completion.CompletionType;
 import com.intellij.codeInsight.lookup.LookupElementBuilder;
 import com.intellij.openapi.project.DumbAware;
+import com.intellij.openapi.util.text.StringUtil;
 import com.intellij.patterns.PlatformPatterns;
 import com.intellij.util.ProcessingContext;
-import org.huxerui.clion.project.HuxerUIProjectService;
 import org.jetbrains.annotations.NotNull;
-import org.jetbrains.annotations.Nullable;
-
-import java.util.Set;
-import java.util.TreeSet;
-import java.util.regex.Matcher;
-import java.util.regex.Pattern;
 
 public final class HuxerUIResourceCompletionContributor extends CompletionContributor implements DumbAware {
-    private static final Pattern prefix = Pattern.compile(
-            "(?:[A-Za-z_][A-Za-z0-9_]*::)*(images|strings|raw)::([A-Za-z_][A-Za-z0-9_]*)?$"
-    );
-
     public HuxerUIResourceCompletionContributor() {
         extend(CompletionType.BASIC, PlatformPatterns.psiElement(), new CompletionProvider<>() {
             @Override
@@ -32,39 +22,24 @@ public final class HuxerUIResourceCompletionContributor extends CompletionContri
                     @NotNull CompletionResultSet result
             ) {
                 var project = parameters.getPosition().getProject();
-                if (!HuxerUIProjectService.Get(project).IsProject()) {
+                var resource = ResourceReference.Prefix(
+                        parameters.getEditor().getDocument().getCharsSequence(), parameters.getOffset());
+                if (resource == null || !ResourceReference.IsCode(parameters.getPosition())) {
                     return;
                 }
-                ResourcePrefix resource = FindPrefix(
-                        parameters.getEditor().getDocument().getText(), parameters.getOffset());
-                if (resource == null) {
-                    return;
-                }
-                Set<String> identifiers = new TreeSet<>();
-                for (HuxerUIResourceIndex.Entry entry : HuxerUIResourceIndex.Find(
-                             project, resource.kind(), parameters.getOriginalFile().getVirtualFile())) {
-                    identifiers.add(entry.identifier());
-                }
+                var entries = HuxerUIResourceIndex.Find(project, resource, parameters.getOriginalFile().getVirtualFile());
                 CompletionResultSet matching = result.withPrefixMatcher(resource.identifier());
-                for (String identifier : identifiers) {
-                    matching.addElement(LookupElementBuilder.create(identifier)
-                            .withTypeText("HuxerUI " + resource.kind(), true));
+                for (var entry : entries.values()) {
+                    var item = LookupElementBuilder.create(entry.identifier())
+                            .withTypeText("HuxerUI " + resource.kind(), true);
+                    if (!entry.value().isEmpty()) {
+                        item = item.withTailText("  " + StringUtil.shortenTextWithEllipsis(entry.value(), 70, 0), true);
+                    } else if (resource.kind().equals("images")) {
+                        item = item.withExpensiveRenderer(HuxerUIResourceDocumentation.Thumbnail(entry));
+                    }
+                    matching.addElement(item);
                 }
             }
         });
     }
-
-    static @Nullable ResourcePrefix FindPrefix(String text, int offset) {
-        if (offset < 0 || offset > text.length()) {
-            return null;
-        }
-        int start = Math.max(0, offset - 256);
-        Matcher matcher = prefix.matcher(text.substring(start, offset));
-        if (!matcher.find()) {
-            return null;
-        }
-        return new ResourcePrefix(matcher.group(1), matcher.group(2) == null ? "" : matcher.group(2));
-    }
-
-    record ResourcePrefix(String kind, String identifier) {}
 }

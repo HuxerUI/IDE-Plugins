@@ -16,8 +16,8 @@ final class HuxerUIResourceGotoHandlerTest {
         String source = "return Text(strings::title);";
 
         assertEquals(
-                new HuxerUIResourceGotoHandler.ResourceReference("strings", "title"),
-                HuxerUIResourceGotoHandler.FindReference(source, source.indexOf("title"))
+                new ResourceReference("", "strings", "title"),
+                ResourceReference.At(source, source.indexOf("title"))
         );
     }
 
@@ -26,8 +26,8 @@ final class HuxerUIResourceGotoHandlerTest {
         String source = "Image(app::images::brand_logo);";
 
         assertEquals(
-                new HuxerUIResourceGotoHandler.ResourceReference("images", "brand_logo"),
-                HuxerUIResourceGotoHandler.FindReference(source, source.indexOf("brand_logo"))
+                new ResourceReference("app", "images", "brand_logo"),
+                ResourceReference.At(source, source.indexOf("brand_logo"))
         );
     }
 
@@ -36,8 +36,8 @@ final class HuxerUIResourceGotoHandlerTest {
         String source = "UseRawResource(app::raw::sample_config_json);";
 
         assertEquals(
-                new HuxerUIResourceGotoHandler.ResourceReference("raw", "sample_config_json"),
-                HuxerUIResourceGotoHandler.FindReference(source, source.indexOf("sample_config_json"))
+                new ResourceReference("app", "raw", "sample_config_json"),
+                ResourceReference.At(source, source.indexOf("sample_config_json"))
         );
     }
 
@@ -45,9 +45,9 @@ final class HuxerUIResourceGotoHandlerTest {
     void navigatesTheResourceIdentifierInAFormattedReference() {
         String source = "Text(app :: strings :: app_name);";
 
-        assertEquals(new HuxerUIResourceGotoHandler.ResourceReference("strings", "app_name"),
-                HuxerUIResourceGotoHandler.FindReference(source, source.indexOf("app_name")));
-        assertNull(HuxerUIResourceGotoHandler.FindReference(source, source.indexOf("strings")));
+        assertEquals(new ResourceReference("app", "strings", "app_name"),
+                ResourceReference.At(source, source.indexOf("app_name")));
+        assertNull(ResourceReference.At(source, source.indexOf("strings")));
     }
 
     @Test

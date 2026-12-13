@@ -21,8 +21,10 @@ To open an existing project, use **File → Open** and select its root directory
 
 ## Run, build, and package
 
-- In the Run toolbar, use **Run Target** to choose the local desktop, Web, or an Android or iOS device. The button displays the selected target. Ready devices appear first within each platform. Use **Refresh Devices** to scan again.
-- Use CLion's **Run** and **Debug** for desktop CMake apps. Web and mobile targets run through the HuxerUI CLI. Use **Run → HuxerUI Run with Watch** to rebuild and relaunch a CMake app when sources change.
+On Windows, **HuxerUI Windows Debug** uses an x64 MSVC toolchain even when MinGW is the CLion default. If the profile is disabled because MSVC is missing, use **Configure Toolchains** in the notification to add a Visual Studio toolchain targeting x64.
+
+- In the Run toolbar, use **Run Target** to choose the local desktop, Web, or an Android or iOS device. The button displays the selected target. The menu refreshes device status in the background and checks the Web toolchain. Use **Refresh Devices** to force a scan or **Toolchain** to diagnose missing tools. The selector reuses one managed configuration per mobile platform and leaves fixed-device configurations intact.
+- Use CLion's **Run** and **Debug** for desktop CMake apps. Web and mobile targets run through the HuxerUI CLI. Use **HuxerUI Run with Watch** in the toolbar or Run menu to rebuild and relaunch a CMake app after edits. Watch uses the selected device and build settings. Desktop CMake profiles map to CLI Debug or Release and pass through explicit HuxerUI optimization and LTO options.
 - To debug Android C++ code, select the device in **Run Target** and click **Debug**. CLion builds and launches a Debug APK for the device's ABI and attaches its bundled LLDB. The Android NDK and ADB must be available. Set a breakpoint in code you can trigger after LLDB attaches.
 - To debug iOS C++ code on macOS, select a booted Xcode simulator in **Run Target**, set your breakpoints, and click **Debug**. The plugin builds and installs a Debug app and attaches CLion's bundled LLDB before the app starts running.
 - Use **Build → HuxerUI Build and Package** for Debug and Release builds, packaging, and artifact access. **Build with Options** and **Package with Options** let you set ABIs, optimization, and LTO. Compiler diagnostics in the **Build** window link to their source locations.
@@ -30,8 +32,9 @@ To open an existing project, use **File → Open** and select its root directory
 
 ## Edit C++ code
 
-- Invoke code completion after `[[` or `[[huxerui::` to insert `[[huxerui::composable]]`.
+- Invoke code completion after `[[`, `[[com` or `[[huxerui::` to insert `[[huxerui::composable]]`.
 - In a recognized CMake project, complete resource names such as `app::strings::app_name`, `images::logo`, and `raw::sample_config_json`.
+- Completion shows string values and image thumbnails. Hover over a resource or invoke **Quick Documentation** to inspect it. In a library example, qualify references with the application or library namespace to select the corresponding catalog.
 - Invoke **Go to Declaration** or Ctrl/Cmd-click a resource name to open its source file. String references open the corresponding key in the source catalog.
 
 ## Preview a View
@@ -51,9 +54,15 @@ huxerui::View Counter(int value) {
 
 ```
 
-The initial sample call is `::Counter(1)`. To preview another value, change it to `::Counter(42)` and press Enter. The panel refreshes when visible and you save the selected file or save under `src/`, `include/`, `resources/`, `preview/`, or the library's `examples/preview/` directory. It updates automatically generated calls when the function signature changes and keeps calls you have edited. Use **Clear Preview** in the toolbar to stop the current build and end refresh on save until you select a View again. If a build fails, it keeps the previous frame and makes the diagnostics available under **Show output**.
+The initial sample call is `::Counter(1)`. To preview another value, change it to `::Counter(42)` and press Enter. The panel refreshes when visible and you save the selected file or save under `src/`, `include/`, `resources/`, `preview/`, or the library's `examples/preview/` directory. It updates automatically generated calls when the function signature changes and keeps calls you have edited. Use **Clear Preview** to stop the build or renderer and end refresh on save until you select a View again. If a build fails, the panel keeps the previous frame and makes the diagnostics available under **Show output**.
 
-Preview renders natively on the current computer. Choose a phone, large phone, tablet, or desktop viewport, or apply a custom width and height between 1 and 4096 logical pixels. Changing the size reuses the compiled preview app. The preview parser is bundled for macOS and Linux on x64 and arm64, and Windows on x64. Use **Run Target** to run on simulators and physical devices.
+Preview requires a HuxerUI SDK with `CreateOffscreenSession` and `RenderBitmap`. A separate process renders the View offscreen on the current computer. **Refresh Preview** and viewport changes reuse the mounted View and its state. Saving source changes or changing the sample call rebuilds the preview and starts a new session. The panel remembers edited sample calls per View while it is open.
+
+- Use **Reset View State** to remount the View in the running process. **Rebuild Preview** saves edits and runs the build again. Click a compiler diagnostic in **Show output** to open the source.
+- Choose **Fit** or a zoom percentage to inspect the frame. **Rotate** swaps the logical dimensions. **Light** and **Dark** change the preview theme and reset the View.
+- The preview also watches extra sources, include paths and resource directories declared through the preview CMake variables after a successful build. Generated build directories are excluded from the default save triggers.
+
+Choose a phone, large phone, tablet, or desktop viewport, or apply a custom width and height between 1 and 4096 logical pixels. The preview parser is bundled for macOS and Linux on x64 and arm64, and Windows on x64. Use **Run Target** to run on simulators and physical devices.
 
 The plugin builds a temporary preview app with the selected file and the project's C++ sources under `src/`. It reads literal `RESOURCES` and `RESOURCE_NAMESPACE` arguments from the project's `huxerui_add_app()` or `huxerui_add_library()` call. A View in a library's `examples/preview` can use resources from both the example app and the library. For computed CMake arguments, set `HUXERUI_PREVIEW_RESOURCE_DIR` and `HUXERUI_PREVIEW_RESOURCE_NAMESPACE` in `preview/preview.cmake`. Use the same file to supply extra sources, include paths, or libraries.
 
@@ -63,7 +72,7 @@ list(APPEND HUXERUI_PREVIEW_SOURCES "${HUXERUI_PREVIEW_PROJECT_DIR}/components/f
 
 ## Manage SDKs
 
-Set **Default SDK** under **Settings → Build, Execution, Deployment → HuxerUI**. The setting applies to projects without a separate SDK binding. The plugin can also discover SDKs from `HUXERUI_HOME`, installed releases, or a nearby source checkout with a built CLI.
+Set **Default SDK** under **Settings → Build, Execution, Deployment → HuxerUI**. Changing the default updates CMake profiles, device discovery and previews in open projects that use the IDE default. The plugin can also discover SDKs from `HUXERUI_HOME`, installed releases, or a nearby source checkout with a built CLI.
 
 Use **Tools → HuxerUI → SDK → Select Project SDK** to change the current project's SDK or choose **Use IDE Default**. **Install SDK Version** downloads a specific release. Downloads are verified with the release's SHA-256 checksum. The SDK menu also offers commands to build or rebuild a source checkout's CLI.
 

@@ -67,7 +67,7 @@ final class HuxerUIRunConfigurationEditor extends SettingsEditor<HuxerUIRunConfi
         }
         if (selected == null && !configuration.GetPlatform().isBlank()) {
             selected = new HuxerUIDevice(configuration.GetPlatform(), configuration.GetDeviceId(),
-                    "Saved target", "");
+                    "Saved target (not connected)", "offline");
             device_.addItem(selected);
         }
         if (selected != null) {
@@ -85,6 +85,9 @@ final class HuxerUIRunConfigurationEditor extends SettingsEditor<HuxerUIRunConfi
     protected void applyEditorTo(@NotNull HuxerUIRunConfiguration configuration) {
         HuxerUIDevice device = (HuxerUIDevice) device_.getSelectedItem();
         if (device != null) {
+            if (!device.platform().equals(configuration.GetPlatform()) || !device.id().equals(configuration.GetDeviceId())) {
+                configuration.SetManaged(false);
+            }
             configuration.SetPlatform(device.platform());
             configuration.SetDeviceId(device.id());
         }

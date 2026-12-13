@@ -228,4 +228,10 @@ final class HuxerUIDirectoryProjectGeneratorTest {
         }
         return null;
     }
+
+    @Test
+    void removesTheOldSdkWhenTheDefaultIsCleared() {
+        assertEquals("-DUSER_FLAG=on", HuxerUIDirectoryProjectGenerator.SdkGenerationOptions(
+                "-DUSER_FLAG=on -DHUXERUI_HOME:PATH=/old", "", ""));
+    }
 }

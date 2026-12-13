@@ -8,7 +8,6 @@ import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardOpenOption;
-import java.util.ArrayList;
 import java.util.List;
 
 final class HuxerUIProjectGenerator {
@@ -17,18 +16,8 @@ final class HuxerUIProjectGenerator {
     static void CreateWithCli(Path destination, Path home, Path cli, boolean application,
             HuxerUIDirectoryProjectGenerator.Settings settings, ProgressIndicator indicator) throws Exception {
         String name = destination.getFileName().toString();
-        List<String> arguments = new ArrayList<>(List.of("create", application ? "app" : "library", name,
-                "--build", settings.build_system(), "--agent", "none"));
-        if (settings.build_system().equals("cmake")) {
-            if (!settings.project_id().isBlank()) {
-                arguments.addAll(List.of("--id", settings.project_id()));
-            }
-            if (!settings.platforms().isEmpty()) {
-                arguments.addAll(List.of("--platform", String.join(",", settings.platforms())));
-            }
-        } else if (application) {
-            arguments.addAll(List.of("--template", settings.template()));
-        }
+        List<String> arguments = HuxerUICommand.CreateArguments(application, name, settings.build_system(),
+                settings.project_id(), settings.platforms(), settings.build_system().equals("mcpp") ? settings.template() : "");
         Path staging = Files.createTempDirectory(RequireParent(destination), "." + name + ".huxerui-create-");
         try {
             indicator.setText("Generating HuxerUI project");

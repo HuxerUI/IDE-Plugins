@@ -5,8 +5,11 @@ import com.intellij.openapi.components.PersistentStateComponent;
 import com.intellij.openapi.components.Service;
 import com.intellij.openapi.components.State;
 import com.intellij.openapi.components.Storage;
+import com.intellij.openapi.project.ProjectManager;
 import com.intellij.util.EnvironmentUtil;
 import com.intellij.util.xmlb.XmlSerializerUtil;
+import org.huxerui.clion.project.HuxerUIProjectService;
+import org.huxerui.clion.project.HuxerUIProjectStartupActivity;
 import org.jetbrains.annotations.NotNull;
 import org.jetbrains.annotations.Nullable;
 
@@ -47,7 +50,21 @@ public final class HuxerUISettings implements PersistentStateComponent<HuxerUISe
     }
 
     public void SetSdkHome(String sdk_home) {
-        state_.sdk_home = sdk_home == null ? "" : sdk_home.trim();
+        String next = sdk_home == null ? "" : sdk_home.trim();
+        if (next.equals(state_.sdk_home)) {
+            return;
+        }
+        state_.sdk_home = next;
+        if (ApplicationManager.getApplication() == null) {
+            return;
+        }
+        for (var project : ProjectManager.getInstance().getOpenProjects()) {
+            var service = project.getServiceIfCreated(HuxerUIProjectService.class);
+            if (service != null && service.SdkOverride().isBlank() && service.IsCMakeProject()) {
+                service.SdkChanged();
+                HuxerUIProjectStartupActivity.ConfigureAfterSdkAvailable(project);
+            }
+        }
     }
 
     public @Nullable Path GetValidSdkHome() {

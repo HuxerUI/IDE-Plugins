@@ -6,20 +6,20 @@ import com.intellij.notification.NotificationType;
 import com.intellij.ide.trustedProjects.TrustedProjects;
 import com.intellij.ide.trustedProjects.TrustedProjectsListener;
 import com.intellij.openapi.application.ApplicationManager;
+import com.intellij.openapi.options.ShowSettingsUtil;
 import com.intellij.openapi.progress.ProgressIndicator;
 import com.intellij.openapi.progress.Task;
 import com.intellij.openapi.project.Project;
 import com.intellij.openapi.startup.StartupActivity;
 import com.jetbrains.cidr.cpp.cmake.CMakeSettings;
+import com.jetbrains.cidr.cpp.toolchains.CPPToolchainsConfigurable;
 import org.huxerui.clion.HuxerUINotifications;
 import org.huxerui.clion.run.DeviceSelectorAction;
-import org.huxerui.clion.run.HuxerUIDevice;
 import org.huxerui.clion.sdk.HuxerUISdkActionGroup;
 import org.huxerui.clion.sdk.InstallSdkAction;
 import org.jetbrains.annotations.NotNull;
 
 import java.nio.file.Path;
-import java.util.List;
 
 public final class HuxerUIProjectStartupActivity implements StartupActivity {
     @Override
@@ -40,14 +40,21 @@ public final class HuxerUIProjectStartupActivity implements StartupActivity {
         Start(project);
     }
 
-    private static void Start(Project project) {
+    static void Start(Project project) {
         HuxerUIProjectService service = HuxerUIProjectService.Get(project);
         Path sdk = service.ApplicationRoot() == null ? null : service.SdkHome();
-        if (sdk != null
-                && CMakeSettings.getInstance(project).getProfiles().stream().noneMatch(profile ->
-                        sdk.toString().equals(profile.getAdditionalEnvironment().get("HUXERUI_HOME")))) {
-            ConfigureAfterSdkAvailable(project);
-            return;
+        if (sdk != null) {
+            var profiles = CMakeSettings.getInstance(project).getProfiles().stream()
+                    .filter(HuxerUIDirectoryProjectGenerator::IsManagedProfile).toList();
+            boolean configure_windows = HuxerUIWindowsToolchain.Required(
+                    HuxerUIProjectService.HostPlatformId(), service.EnabledPlatforms())
+                    && HuxerUIWindowsToolchain.NeedsConfiguration(profiles, HuxerUIWindowsToolchain.Available(),
+                            service.getState().windows_waiting_for_msvc);
+            if (profiles.isEmpty() || configure_windows || profiles.stream().anyMatch(profile ->
+                    !sdk.toString().equals(profile.getAdditionalEnvironment().get("HUXERUI_HOME")))) {
+                ConfigureAfterSdkAvailable(project);
+                return;
+            }
         }
         Activate(project);
     }
@@ -73,14 +80,29 @@ public final class HuxerUIProjectStartupActivity implements StartupActivity {
             return;
         }
         service.ResetSdkPrompt();
-        List<HuxerUIDevice> immediate = HuxerUIProjectService.ImmediateRunDevices(
-                service.EnabledPlatforms(), HuxerUIProjectService.HostPlatformId());
+        if (service.ShouldPromptForMsvc()) {
+            PromptForMsvc(project);
+        }
         ApplicationManager.getApplication().invokeLater(() -> {
             if (!project.isDisposed()) {
-                DeviceSelectorAction.SyncRunConfigurations(project, immediate);
+                DeviceSelectorAction.SyncRunConfigurations(project, service.Devices());
             }
         });
         service.EnsureDevicesLoaded();
+    }
+
+    private static void PromptForMsvc(Project project) {
+        var notification = NotificationGroupManager.getInstance().getNotificationGroup("HuxerUI").createNotification(
+                "HuxerUI requires MSVC x64",
+                "Add a Visual Studio toolchain targeting x64 to enable the HuxerUI Windows Debug profile.",
+                NotificationType.WARNING);
+        notification.addAction(NotificationAction.createSimpleExpiring("Configure Toolchains", () -> {
+            ShowSettingsUtil.getInstance().showSettingsDialog(project, CPPToolchainsConfigurable.class);
+            if (!project.isDisposed() && !HuxerUIWindowsToolchain.Available().isEmpty()) {
+                ConfigureAfterSdkAvailable(project);
+            }
+        }));
+        notification.notify(project);
     }
 
     private static void PromptForSdk(Project project, HuxerUIProjectService service) {

@@ -31,6 +31,7 @@ public final class HuxerUIRunConfiguration extends RunConfigurationBase<RunConfi
     private String platform_ = "";
     private String device_id_ = "";
     private String profile_ = "debug";
+    private boolean managed_;
     private boolean watch_;
     private String abis_ = "";
     private String optimization_ = "";
@@ -69,6 +70,10 @@ public final class HuxerUIRunConfiguration extends RunConfigurationBase<RunConfi
         try {
             HuxerUICommand.RequireTrusted(getProject());
             BuildOptions().Arguments("run", platform_);
+            String problem = service.DeviceProblem(platform_, device_id_);
+            if (problem != null) {
+                throw new IllegalStateException(problem);
+            }
             if (service.SdkCli() == null) {
                 throw new IllegalStateException("Select a built HuxerUI SDK from Tools | HuxerUI");
             }
@@ -91,6 +96,7 @@ public final class HuxerUIRunConfiguration extends RunConfigurationBase<RunConfi
         platform_ = element.getAttributeValue("platform", "");
         device_id_ = element.getAttributeValue("device", "");
         SetProfile(element.getAttributeValue("profile", "debug"));
+        managed_ = Boolean.parseBoolean(element.getAttributeValue("managedTarget", "false"));
         watch_ = Boolean.parseBoolean(element.getAttributeValue("watch", "false"));
         abis_ = element.getAttributeValue("abis", "");
         optimization_ = element.getAttributeValue("optimization", "");
@@ -101,6 +107,9 @@ public final class HuxerUIRunConfiguration extends RunConfigurationBase<RunConfi
     public void writeExternal(@NotNull Element element) throws com.intellij.openapi.util.WriteExternalException {
         super.writeExternal(element);
         element.setAttribute("platform", platform_);
+        if (managed_) {
+            element.setAttribute("managedTarget", "true");
+        }
         element.setAttribute("device", device_id_);
         element.setAttribute("profile", profile_);
         if (watch_) {
@@ -115,6 +124,14 @@ public final class HuxerUIRunConfiguration extends RunConfigurationBase<RunConfi
         if (!lto_.isBlank()) {
             element.setAttribute("lto", lto_);
         }
+    }
+
+    boolean IsManaged() {
+        return managed_;
+    }
+
+    void SetManaged(boolean managed) {
+        managed_ = managed;
     }
 
     public String GetPlatform() {

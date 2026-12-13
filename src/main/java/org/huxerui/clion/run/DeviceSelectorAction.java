@@ -4,6 +4,7 @@ import com.intellij.execution.RunManager;
 import com.intellij.execution.RunnerAndConfigurationSettings;
 import com.intellij.ide.trustedProjects.TrustedProjects;
 import com.intellij.openapi.actionSystem.ActionGroup;
+import com.intellij.openapi.actionSystem.ActionManager;
 import com.intellij.openapi.actionSystem.ActionUpdateThread;
 import com.intellij.openapi.actionSystem.AnAction;
 import com.intellij.openapi.actionSystem.AnActionEvent;
@@ -15,6 +16,7 @@ import com.intellij.openapi.project.DumbAware;
 import com.intellij.openapi.project.DumbAwareAction;
 import com.intellij.openapi.project.Project;
 import com.intellij.openapi.util.text.StringUtil;
+import com.jetbrains.cidr.cpp.execution.CMakeAppRunConfiguration;
 import org.huxerui.clion.HuxerUINotifications;
 import org.huxerui.clion.PlatformNames;
 import org.huxerui.clion.project.HuxerUIProjectService;
@@ -53,7 +55,10 @@ public final class DeviceSelectorAction extends ActionGroup implements DumbAware
             } else {
                 String name = IsMobile(target.platform()) && !target.name().isBlank()
                         ? target.name() : PlatformNames.DisplayName(target.platform());
-                presentation.setText(StringUtil.shortenTextWithEllipsis(name, 24, 0), false);
+                if (!target.IsReady()) {
+                    name += " (" + target.state() + ")";
+                }
+                presentation.setText(StringUtil.shortenTextWithEllipsis(name, 30, 0), false);
                 presentation.setDescription(target.DisplayName());
             }
         }
@@ -66,9 +71,7 @@ public final class DeviceSelectorAction extends ActionGroup implements DumbAware
             return AnAction.EMPTY_ARRAY;
         }
         HuxerUIProjectService service = HuxerUIProjectService.Get(project);
-        if (event.isFromMainMenu() || event.isFromContextMenu()) {
-            service.EnsureDevicesLoaded();
-        }
+        service.EnsureDevicesLoaded();
         List<HuxerUIDevice> devices = service.Devices();
         List<AnAction> actions = new ArrayList<>();
         for (HuxerUIDevice device : devices) {
@@ -87,7 +90,7 @@ public final class DeviceSelectorAction extends ActionGroup implements DumbAware
                     .toList();
             if (mobile_devices.isEmpty()) {
                 actions.add(new SelectDeviceAction(project,
-                        new HuxerUIDevice(platform, "", "", ""), "No devices found"));
+                        new HuxerUIDevice(platform, "", "", ""), service.IsDiscovering() ? "Scanning…" : "No devices found"));
             }
             for (HuxerUIDevice device : mobile_devices) {
                 actions.add(new SelectDeviceAction(project, device, device.name().isBlank() ? device.id() : device.name()));
@@ -95,6 +98,10 @@ public final class DeviceSelectorAction extends ActionGroup implements DumbAware
         }
         actions.add(Separator.create());
         actions.add(new RefreshDevicesAction(project));
+        var toolchain = ActionManager.getInstance().getAction("HuxerUI.Toolchain");
+        if (toolchain != null) {
+            actions.add(toolchain);
+        }
         return actions.toArray(AnAction[]::new);
     }
 
@@ -111,11 +118,13 @@ public final class DeviceSelectorAction extends ActionGroup implements DumbAware
             return devices.stream().filter(device -> device.platform().equals(configuration.GetPlatform())
                             && device.id().equals(configuration.GetDeviceId()))
                     .findFirst().orElseGet(() -> configuration.GetPlatform().isBlank() ? null :
-                            new HuxerUIDevice(configuration.GetPlatform(), configuration.GetDeviceId(), "", ""));
+                            new HuxerUIDevice(configuration.GetPlatform(), configuration.GetDeviceId(), "", "offline"));
         }
-        return devices.stream().filter(device -> device.id().equals("local")
-                        && selected.getName().equals(ConfigurationName(device)))
-                .findFirst().orElse(null);
+        if (selected.getConfiguration() instanceof CMakeAppRunConfiguration configuration
+                && HuxerUICMakeRunConfiguration.IsApplication(project, configuration)) {
+            return devices.stream().filter(device -> device.id().equals("local")).findFirst().orElse(null);
+        }
+        return null;
     }
 
     private static final class SelectDeviceAction extends DumbAwareAction {
@@ -142,7 +151,7 @@ public final class DeviceSelectorAction extends ActionGroup implements DumbAware
 
         @Override
         public void update(@NotNull AnActionEvent event) {
-            event.getPresentation().setEnabled(device_.IsReady());
+            event.getPresentation().setEnabled(device_.IsReady() && !HuxerUIProjectService.Get(project_).HasActiveTask());
         }
     }
 
@@ -191,23 +200,27 @@ public final class DeviceSelectorAction extends ActionGroup implements DumbAware
         HuxerUIProjectService service = HuxerUIProjectService.Get(project);
         HuxerUIDevice selected = service.SelectedDevice();
         RunnerAndConfigurationSettings current = manager.getSelectedConfiguration();
-        RunnerAndConfigurationSettings preferred = null;
-        HuxerUIDevice preferred_device = null;
         List<HuxerUIDevice> ready = devices.stream().filter(HuxerUIDevice::IsReady).toList();
-        for (HuxerUIDevice device : ready) {
-            RunnerAndConfigurationSettings settings = EnsureRunConfiguration(manager, project, device);
-            if (SameTarget(device, selected)
-                    || (selected.platform().isEmpty() && (device.id().equals("local") || ready.size() == 1))) {
-                preferred = settings;
-                preferred_device = device;
+        for (var device : ready) {
+            if (!IsMobile(device.platform())) {
+                EnsureRunConfiguration(manager, project, device);
             }
         }
-        if (preferred != null && (current == null
-                || (selected.platform().isEmpty() && current.getConfiguration()
-                        instanceof com.jetbrains.cidr.cpp.execution.CMakeAppRunConfiguration))) {
-            manager.setSelectedConfiguration(preferred);
-            service.SelectDevice(preferred_device);
+        if (current != null || service.HasActiveTask()) {
+            return;
         }
+        var preferred = PreferredDevice(ready, selected);
+        if (preferred != null) {
+            SelectRunConfiguration(project, preferred);
+        }
+    }
+
+    static @Nullable HuxerUIDevice PreferredDevice(List<HuxerUIDevice> ready, HuxerUIDevice selected) {
+        if (!selected.platform().isEmpty()) {
+            return ready.stream().filter(device -> SameTarget(device, selected)).findFirst().orElse(null);
+        }
+        return ready.size() == 1 ? ready.getFirst()
+                : ready.stream().filter(device -> device.id().equals("local")).findFirst().orElse(null);
     }
 
     static String ConfigurationName(HuxerUIDevice device) {
@@ -226,28 +239,29 @@ public final class DeviceSelectorAction extends ActionGroup implements DumbAware
         if (cmake != null) {
             return cmake;
         }
-        return manager.getAllSettings().stream()
-                .filter(item -> item.getConfiguration() instanceof HuxerUIRunConfiguration configuration
-                        && configuration.GetPlatform().equals(device.platform())
-                        && configuration.GetDeviceId().equals(device.id())
-                        && !configuration.IsWatch())
-                .findFirst()
-                .orElseGet(() -> {
-                    String name = manager.suggestUniqueName(
-                            ConfigurationName(device),
-                            com.intellij.execution.configurations.ConfigurationTypeUtil
-                                    .findConfigurationType(HuxerUIConfigurationType.class));
-                    RunnerAndConfigurationSettings created = manager.createConfiguration(
-                            name,
-                            HuxerUIConfigurationType.class
-                    );
-                    HuxerUIRunConfiguration configuration = (HuxerUIRunConfiguration) created.getConfiguration();
-                    configuration.SetPlatform(device.platform());
-                    configuration.SetDeviceId(device.id());
-                    configuration.SetProfile(HuxerUIProjectService.Get(project).Profile());
-                    manager.addConfiguration(created);
-                    return created;
-                });
+        boolean mobile = IsMobile(device.platform());
+        for (var item : manager.getAllSettings()) {
+            if (item.getConfiguration() instanceof HuxerUIRunConfiguration config
+                    && config.GetPlatform().equals(device.platform()) && !config.IsWatch()
+                    && (mobile ? config.IsManaged() : config.GetDeviceId().equals(device.id()))) {
+                if (!config.GetDeviceId().equals(device.id())) {
+                    config.SetDeviceId(device.id());
+                    manager.addConfiguration(item);
+                }
+                return item;
+            }
+        }
+        String label = mobile ? "HuxerUI " + PlatformNames.DisplayName(device.platform()) : ConfigurationName(device);
+        String name = manager.suggestUniqueName(label, com.intellij.execution.configurations.ConfigurationTypeUtil
+                .findConfigurationType(HuxerUIConfigurationType.class));
+        var created = manager.createConfiguration(name, HuxerUIConfigurationType.class);
+        var configuration = (HuxerUIRunConfiguration) created.getConfiguration();
+        configuration.SetManaged(mobile);
+        configuration.SetPlatform(device.platform());
+        configuration.SetDeviceId(device.id());
+        configuration.SetProfile(HuxerUIProjectService.Get(project).Profile());
+        manager.addConfiguration(created);
+        return created;
     }
 
     private static boolean SameTarget(HuxerUIDevice left, HuxerUIDevice right) {

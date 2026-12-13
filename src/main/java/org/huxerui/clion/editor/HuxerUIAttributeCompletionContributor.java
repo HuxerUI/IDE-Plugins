@@ -17,7 +17,8 @@ import org.jetbrains.annotations.Nullable;
 import java.util.regex.Pattern;
 
 public final class HuxerUIAttributeCompletionContributor extends CompletionContributor implements DumbAware {
-    private static final Pattern attribute_prefix = Pattern.compile("\\[\\[(huxerui::)?([A-Za-z_]\\w*)?\\z");
+    private static final Pattern attribute_prefix = Pattern.compile(
+            "\\[\\[\\h*(huxerui\\h*::\\h*)?([A-Za-z_]\\w*)?\\z");
 
     @Override
     public void fillCompletionVariants(@NotNull CompletionParameters parameters, @NotNull CompletionResultSet result) {
@@ -36,6 +37,7 @@ public final class HuxerUIAttributeCompletionContributor extends CompletionContr
             return;
         }
         result.withPrefixMatcher(attribute.typed()).addElement(LookupElementBuilder.create(attribute.completion())
+                .withLookupString("composable")
                 .withTypeText("HuxerUI attribute", true)
                 .withInsertHandler((context, item) -> CloseAttribute(context)));
     }
@@ -68,7 +70,7 @@ public final class HuxerUIAttributeCompletionContributor extends CompletionContr
         }
         String typed = matcher.group(2) == null ? "" : matcher.group(2);
         String completion = matcher.group(1) == null ? "huxerui::composable" : "composable";
-        return completion.startsWith(typed) ? new AttributePrefix(typed, completion) : null;
+        return completion.startsWith(typed) || "composable".startsWith(typed) ? new AttributePrefix(typed, completion) : null;
     }
 
     record AttributePrefix(String typed, String completion) {}
