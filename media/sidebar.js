@@ -11,6 +11,24 @@ let sourceSdk = false;
 let statusReady = false;
 const abiChoicesByProject = new Map();
 let deviceChoices = [];
+let request = 0;
+const busy = new Set();
+
+function updateBusy() {
+  for (const button of document.querySelectorAll('[data-action]')) {
+    button.disabled = button.dataset.action !== 'stop' && (busy.has(project?.id) || byId('project-sdk').disabled);
+  }
+}
+
+function sessions() {
+  const stop = document.querySelector('[data-action="stop"]');
+  stop.hidden = !project?.stops.length;
+  stop.textContent = project?.stops.length === 1 ? project.stops[0] : 'Stop…';
+  const status = project?.status;
+  setStatus('project', status?.message ?? '', status?.error);
+  byId('problems').hidden = !status?.error;
+  updateBusy();
+}
 
 function send(type, data = {}) {
   vscode.postMessage({ type, project: project?.id, area: creating ? 'create' : 'project', ...data });
@@ -48,7 +66,8 @@ function renderCreationOptions() {
   const cmake = value('build-system') === 'cmake';
   byId('project-id-field').hidden = !cmake;
   byId('project-id').disabled = !cmake;
-  byId('project-id').placeholder = app ? 'com.example.myapp' : 'com.example.mylibrary';
+  byId('project-id').placeholder = 'com.example.' + (value('name').toLowerCase().replace(/[^a-z0-9]/g, '') ||
+    (app ? 'myapp' : 'mylibrary'));
   byId('platform-field').hidden = !app || !cmake;
   byId('library-platform-field').hidden = app || !cmake;
   byId('template-field').hidden = !app || cmake;
@@ -77,12 +96,7 @@ function showMode(load = true) {
   if (load) {
     renderCreationOptions();
     byId('project-rebuild-cli').hidden = true;
-    if (creating || project?.buildSystem === 'cmake') {
-      send('sdkList');
-    }
-    if (!creating && project?.buildSystem !== 'cmake') {
-      refreshDevices();
-    }
+    send('sdkList');
   }
 }
 
@@ -94,9 +108,11 @@ function changeMode(next) {
 
 function renderProject() {
   const cmake = project?.buildSystem === 'cmake';
-  byId('target-field').hidden = !cmake || !project.targets.length;
-  byId('project-sdk-field').hidden = !cmake;
-  byId('project-advanced').hidden = !cmake;
+  byId('target-field').hidden = !project?.targets.length;
+  byId('project-sdk-field').hidden = !cmake && !project?.targets.length;
+  byId('project-advanced').hidden = !project?.targets.length;
+  byId('mcpp-note').hidden = cmake;
+  byId('packaging').hidden = !project?.actions.includes('package');
   if (!project) {
     return;
   }
@@ -106,6 +122,7 @@ function renderProject() {
     byId('target').value = settings.target;
   }
   byId('configuration').value = settings.configuration ?? '';
+  byId('format').value = settings.format ?? 'appimage';
   byId('optimization').value = settings.optimization ?? '';
   byId('lto').value = settings.lto ?? '';
   byId('configuration-note').hidden = Boolean(settings.configuration);
@@ -113,17 +130,18 @@ function renderProject() {
   for (const button of buttons) {
     const action = button.dataset.action;
     button.hidden = !(project.actions.includes(action) ||
-      (action === 'debug' && project.debugTargets.length > 0) || (action === 'artifacts' && cmake) ||
-      (action === 'setup' && cmake && project.targets.length > 0) || action === 'stop');
+      (action === 'debug' && project.debugTargets.length > 0) || (action === 'artifacts' && project.actions.includes('package')) || (action === 'preview' && project.preview) ||
+      (action === 'setup' && project.targets.length > 0) || action === 'stop');
   }
   updateTargetControls();
-  setStatus('project', '');
+  sessions();
 }
 
 function updateTargetControls() {
   byId('device-field').hidden = !mobileTarget();
-  byId('continue-device').hidden = !mobileTarget() || project?.pendingDeviceTarget !== value('target');
-  document.querySelector('[data-action="debug"]').hidden = !project?.debugTargets.includes(value('target'));
+  byId('format-field').hidden = value('target') !== 'linux';
+  const physical = value('target') === 'ios' && deviceChoices.some(d => d.id === value('device') && d.kind === 'physical');
+  document.querySelector('[data-action="debug"]').hidden = physical || !project?.debugTargets.includes(value('target'));
   renderAbi();
 }
 
@@ -164,6 +182,7 @@ function currentPreferences() {
   return {
     target: value('target'),
     configuration: value('configuration'),
+    format: value('format'),
     optimization: value('optimization'),
     lto: value('lto'),
     abi: byId('abi-field').hidden ? undefined : value('abi'),
@@ -199,13 +218,14 @@ function mobileTarget() {
 
 function refreshDevices() {
   deviceChoices = [];
-  const mobile = project?.buildSystem === 'cmake' && mobileTarget();
+  const mobile = mobileTarget();
+  request++;
   byId('device-field').hidden = !mobile;
   if (mobile) {
     byId('device').replaceChildren(new Option('Loading devices…', ''));
     byId('device').disabled = true;
     byId('device-help').hidden = true;
-    send('devices', { target: value('target') });
+    send('devices', { target: value('target'), request });
   }
   renderAbi();
 }
@@ -231,6 +251,7 @@ function renderSdk(message) {
   select.replaceChildren(...options);
   select.disabled = false;
   if (message.area === 'create') {
+    byId('create').disabled = false;
     sourceSdk = message.source;
     renderCreationOptions();
   } else {
@@ -239,6 +260,8 @@ function renderSdk(message) {
     const rebuild = byId('project-rebuild-cli');
     rebuild.hidden = !message.rebuildSource;
     rebuild.disabled = false;
+    byId('stale').hidden = !message.stale;
+    updateBusy();
     if (!creating) {
       refreshDevices();
     }
@@ -250,7 +273,10 @@ window.addEventListener('message', ({ data: message }) => {
     const previous = project?.id;
     projects = message.projects;
     project = projects.find((item) => item.id === message.project) ?? projects[0];
-    creating = project ? creating ?? false : true;
+    creating = message.create || !project || (previous || !statusReady ? creating ?? false : false);
+    byId('pin').textContent = message.pinned ? 'Unpin' : 'Pin';
+    byId('pin').setAttribute('aria-pressed', String(message.pinned));
+    byId('pin').title = message.pinned ? 'Follow the active editor' : 'Keep this project selected';
     const choices = projects.map((item) => {
       const name = item.name + (item.buildSystem === 'mcpp' ? ' · mcpp' : '');
       const option = new Option(name, item.id);
@@ -270,13 +296,30 @@ window.addEventListener('message', ({ data: message }) => {
     renderProject();
     showMode(!statusReady || previous !== project?.id);
     statusReady = true;
+  } else if (message.type === 'reloadSdk') {
+    send('sdkList');
+  } else if (message.type === 'showCreate') {
+    changeMode(true);
+    byId('name').focus();
+  } else if (message.type === 'idle') {
+    busy.delete(message.project);
+    updateBusy();
+  } else if (message.type === 'sessions') {
+    const item = projects.find(p => p.id === message.project);
+    if (item) {
+      item.stops = message.stops;
+      item.status = message.status;
+      if (item === project) sessions();
+    }
   } else if (message.type === 'sdk') {
     renderSdk(message);
   } else if (message.type === 'parent') {
     byId('parent').value = message.value;
+    byId('create-sdk').disabled = true;
+    byId('create').disabled = true;
     byId('create-sdk').replaceChildren(new Option('Finding SDKs…', ''));
     send('sdkList');
-  } else if (message.type === 'devices' && message.project === project?.id && message.target === value('target')) {
+  } else if (message.type === 'devices' && request === message.request && message.project === project?.id && message.target === value('target')) {
     const { devices, target } = message;
     deviceChoices = devices;
     const last = project.settings.devices?.[target];
@@ -292,17 +335,10 @@ window.addEventListener('message', ({ data: message }) => {
     }
     byId('device').replaceChildren(...options);
     byId('device').disabled = false;
-    byId('device-help').textContent = message.help;
-    byId('device-help').hidden = devices.length > 0;
-    renderAbi();
-  } else if (message.type === 'deviceAction') {
-    const owner = projects.find(item => item.id === message.project);
-    if (owner) {
-      owner.pendingDeviceTarget = message.target;
-      if (owner === project) {
-        updateTargetControls();
-      }
-    }
+    const notes = message.unavailable ?? [];
+    byId('device-help').textContent = [...notes, message.help].join('\n');
+    byId('device-help').hidden = devices.length > 0 && !notes.length;
+    updateTargetControls();
   } else if (message.type === 'error') {
     const area = message.area === 'create' ? 'create' : 'project';
     if (area === 'project' && ((message.project && message.project !== project?.id) ||
@@ -311,6 +347,8 @@ window.addEventListener('message', ({ data: message }) => {
     }
     setStatus(area, message.message, true);
     byId(area + '-sdk').disabled = false;
+    if (message.restoreSdk) send('sdkList', { area });
+    updateBusy();
     if (area === 'project') {
       byId('project-rebuild-cli').disabled = false;
     }
@@ -369,11 +407,15 @@ byId('project').addEventListener('change', () => {
   renderProject();
   showMode();
 });
+byId('pin').addEventListener('click', () => send('selectProject', { follow: byId('pin').getAttribute('aria-pressed') === 'true' }));
+byId('problems').addEventListener('click', () => send('problems'));
 for (const area of ['create', 'project']) {
   const select = byId(area + '-sdk');
   select.addEventListener('change', () => {
     if (select.value !== '') {
       select.disabled = true;
+      updateBusy();
+      if (area === 'create') byId('create').disabled = true;
       if (area === 'project') {
         byId('project-rebuild-cli').disabled = true;
       }
@@ -384,6 +426,8 @@ for (const area of ['create', 'project']) {
 }
 byId('project-rebuild-cli').addEventListener('click', () => {
   byId('project-rebuild-cli').disabled = true;
+  byId('project-sdk').disabled = true;
+  updateBusy();
   setStatus('project', 'Rebuilding the source CLI…');
   send('sdkRebuild');
 });
@@ -392,11 +436,12 @@ byId('target').addEventListener('change', () => {
   updateTargetControls();
   refreshDevices();
 });
-for (const id of ['configuration', 'optimization', 'lto', 'device', 'abi']) {
+for (const id of ['configuration', 'optimization', 'lto', 'device', 'abi', 'format']) {
   byId(id).addEventListener('change', () => {
     savePreferences();
     if (id === 'device') {
-      renderAbi();
+      updateTargetControls();
+      savePreferences();
     } else if (id === 'abi') {
       updateAbiHelp();
     }
@@ -404,13 +449,11 @@ for (const id of ['configuration', 'optimization', 'lto', 'device', 'abi']) {
   });
 }
 byId('refresh-devices').addEventListener('click', refreshDevices);
-byId('continue-device').addEventListener('click', () => {
-  const { target, device, abi } = currentPreferences();
-  send('action', { action: 'continueDevice', target, device, abi });
-});
 for (const button of document.querySelectorAll('[data-action]')) {
   button.addEventListener('click', () => {
     setStatus('project', '');
+    if (button.dataset.action !== 'stop') busy.add(project.id);
+    updateBusy();
     send('action', { ...currentPreferences(), action: button.dataset.action });
   });
 }

@@ -1,5 +1,6 @@
 import * as path from 'node:path';
 import * as vscode from 'vscode';
+import { SourceFiles } from './generated';
 import { pathInProject } from './projects';
 
 const ansi = /\x1b\[[0-?]*[ -/]*[@-~]/g;
@@ -38,7 +39,10 @@ function parse(line: string): { file: string; row: number; column: number; sever
 export class Diagnostics implements vscode.Disposable {
   private readonly projects = new Map<string, vscode.DiagnosticCollection>();
 
+  private readonly sources = new Map<string, SourceFiles>();
+
   clear(root: vscode.Uri): void {
+    this.sources.set(root.toString(), new SourceFiles(root));
     this.projects.get(root.toString())?.clear();
   }
 
@@ -54,17 +58,26 @@ export class Diagnostics implements vscode.Disposable {
       this.projects.set(root.toString(), collection);
     }
     const file = pathInProject(path.isAbsolute(parsed.file) ? root : sourceRoot, parsed.file);
-    const range = new vscode.Range(row, column, row, column + 1);
-    const existing = collection.get(file) ?? [];
-    if (!existing.some(item => item.range.isEqual(range) && item.severity === severity && item.message === message)) {
-      const diagnostic = new vscode.Diagnostic(range, message, severity);
-      diagnostic.source = 'HuxerUI';
-      collection.set(file, [...existing, diagnostic]);
-    }
+    const current = collection;
+    const sources = this.sources.get(root.toString());
+    const publish = (file: vscode.Uri, row: number) => {
+      if (this.sources.get(root.toString()) !== sources) return;
+      const range = new vscode.Range(row, column, row, column + 1);
+      const existing = current.get(file) ?? [];
+      if (!existing.some(item => item.range.isEqual(range) && item.severity === severity && item.message === message)) {
+        const diagnostic = new vscode.Diagnostic(range, message, severity);
+        diagnostic.source = 'HuxerUI';
+        current.set(file, [...existing, diagnostic]);
+      }
+    };
+    if (sources && file.path.includes('/hcg/')) {
+      void sources.location(file, row).then(mapped => publish(mapped.file, mapped.row), () => publish(file, row));
+    } else publish(file, row);
   }
 
   dispose(): void {
     this.projects.forEach(collection => collection.dispose());
+    this.sources.clear();
     this.projects.clear();
   }
 }

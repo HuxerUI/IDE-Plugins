@@ -1,10 +1,12 @@
 # HuxerUI for Visual Studio Code
 
-Development build of the HuxerUI extension for the 0.5 SDK.
+Development build of the HuxerUI extension for SDK 0.5 and newer. Live Preview requires SDK 0.6.0 or newer.
 
 ## Try the extension
 
-Open **HuxerUI** in the Activity Bar to create an app or library from a form. In a HuxerUI workspace, the sidebar also selects the project, SDK, target, device, and build options for the next run or package task.
+Open **HuxerUI** in the Activity Bar or run **HuxerUI: Create Project**. Both open the same form, including in an empty folder. Enter a name, select a parent folder and check the SDK. CMake apps start with the desktop host selected. Expand **Advanced** to override the generated project ID, change platforms or select mcpp.
+
+The extension discovers projects inside workspace folders. It groups a library with its `examples/preview` app and follows the active editor. Choose a project in the sidebar to pin it, or click **Unpin** to follow the editor again. The sidebar, commands, Tasks and F5 share project preferences. Explicit task and launch options take precedence.
 
 1. Run `npm ci`, open this repository in VS Code, and press F5. This opens an Extension Development Host.
 2. In that window, open a trusted HuxerUI project folder or run **HuxerUI: Create Project**.
@@ -17,44 +19,35 @@ After updating a source checkout, use **HuxerUI: Rebuild Source CLI** from the C
 
 The extension uses the toolchain on the workspace host. In a remote window, configure SDK and toolchain paths on that host. With several SDKs installed, use **Select SDK** to bind each project. CMake projects can pin an exact installed SDK with the folder setting `huxerui.sdkVersion`.
 
-**Run with Watch**, **Stop**, **Package**, and **Open Artifacts** are also available for CMake projects. When an ordinary run launches a detached app, close that app through its own UI. mcpp is a preview and uses the host's `mcpp` command and the project's own manifest.
+**Diagnose Environment** shows the selected target's checks and any suggested setup steps. The sidebar reports progress, completion time and errors. **Stop** lets you choose between an active task, debug session and preview. Close detached apps through their own UI.
+
+**Package** defaults to Release. Windows CMake projects need Release for redistributable VC++ libraries. Linux offers AppImage, Deb and RPM. After packaging, choose **Open Artifacts** to reveal the platform output.
+
+For mcpp apps with platform shells, a compatible HuxerUI CLI dispatches platform build, run, watch and package commands with `--build-system mcpp`. The dependency in `mcpp.toml` selects HuxerUI. Older projects retain direct desktop `mcpp build` and `mcpp run` support. Install mcpp separately. Native preview and debugger launch require CMake.
 
 SDK downloads run the official HuxerUI installer on the workspace host. It verifies the release checksum and sets `HUXERUI_HOME` and `PATH` for new sessions. HuxerUI commands can use the installed SDK immediately. Restart VS Code from the updated environment to pick up the new default in tools such as CMake Tools.
 
-## Live preview
+## Preview a View function
 
-To preview a HuxerUI CMake application or Library Preview, open a source file and run **HuxerUI: Open Live Preview**. The extension uses the project's selected SDK and Emscripten toolchain. It builds the saved application in `build/live-preview/` under the project root and opens it beside the editor. When the build does not generate an HTML entry, the extension creates one in the preview output. This also supports projects without `platform/web` whose application and dependencies compile with Emscripten.
+Click **Preview** above a C++ function returning `View` or `huxerui::View`. Select `App()` the same way to preview the entry view. For an alias or a deduced return type, place the cursor inside the definition and use **HuxerUI: Preview View Function** from the editor menu. The toolbar and sidebar also use the function under the cursor or let you pick a View. Starting a preview saves the selected file.
 
-For a library, the extension builds `examples/preview` into the library root's `build/live-preview/`. A full preview build runs the application's Debug build and restarts the page once it succeeds. Saves received during a build queue the latest revision. Compilation errors appear in Problems and the **Build Web Preview** task terminal while the previous page stays available. Close the preview tab to stop rebuilding.
+The panel uses C++ default arguments and supplies sample numbers, booleans and strings for common parameter types. For example, `View Counter(int count)` starts with `::Counter(1)`. Enter `::Counter(42)` in **Sample call** and press Enter to change the value. Complete the expression for a custom type or a member function that needs an object. **Edit Call** toggles the input. **Reset** restores automatic arguments. Saving the selected file updates automatic arguments and preserves edited calls.
 
-### Experimental component hot reload
+Live Preview requires a HuxerUI CMake app or a library with `examples/preview`, an SDK with offscreen rendering (0.6.0 or newer) and a desktop C++ toolchain on the extension host. The project and its dependencies must compile for that host. The extension builds a wrapper for the selected function under `build/live-preview/` and forwards pointer, wheel, keyboard and text input. The generated call stays in the preview build directory.
 
-On local Windows x64 with HuxerUI SDK 0.5.0 or 0.5.5 and Emscripten 4.0.19, component hot reload works without a workspace setting. Open **HuxerUI: Open Live Preview** from a C++ file with a no-argument `[[huxerui::composable]]` factory that returns `View`. If the source defines several factories, the editor's cursor can identify the initial component.
+Use **Responsive** for the panel size or choose a phone, tablet, desktop or custom logical viewport. **Fit** preserves the aspect ratio. The preview always uses the desktop host. A phone viewport tests layout only.
 
-On save, the extension compares the current and previous saved source. When the edit is confined to one recognized factory body, the preview follows that component, including a factory in a different file. A compatible patch updates the same Webview and retains compatible state slots and keyed controls. The SDK identifies a state slot using its call site and value type, so moving a state declaration or switching components can change which state is retained.
-
-To pin a specific factory or use a factory outside the automatic convention, set the optional override in the project's `.vscode/settings.json`.
-
-```json
-{
-  "huxerui.preview.hotReload": {
-    "source": "src/counter.cpp",
-    "factory": "demo::Counter"
-  }
-}
-```
-
-The factory must belong to the Web application or Library Preview target and be able to run with the SDK and the project's packaged resources. Saves that affect several factories, declarations or shared code use the full application preview. Resources, unsupported configurations and patch load failures also use the full preview. A component compilation failure leaves the previous frame active. The panel's **Hard Reload** button restarts the preview session and clears accumulated modules and in-memory state. The **HuxerUI Web Preview** output channel shows timing and fallback reasons.
-
-For a compatible custom Web application such as Huxer-Music, the preview also retains the application's HTML entry, startup hooks, and linked Media runtime. Open the source that declares the global `Application`. Edits confined to one annotated component body in that file update the application's root in place. Edits to a different source file or to the application declaration use the full preview.
-
-The dynamic host and patches are built under `build/live-preview/`. This preview uses a compatibility shim for Emscripten 4.0.19 and packages the SDK symbols into a separate host. Application release builds use their regular output.
+Saving a source, header or CMake file or changing an indexed resource triggers an incremental build. Saves during a build queue the latest revision. The isolated preview can build alongside a regular task or Watch. The previous app stays interactive until the replacement delivers its first frame. Unchanged outputs keep the current process. Changed outputs, SDK selection and explicit **Refresh** restart the app and reset its in-memory state. Check **Problems** and the **Build Live Preview** task terminal for compilation errors, or **HuxerUI Live Preview** in **Output** for runtime logs. Close the tab to stop the process and automatic builds.
 
 ## Edit HuxerUI source
 
 In a CMake or mcpp project, type `[[` or `[[huxerui::` in a C++ file and select `[[huxerui::composable]]` from the suggestions.
 
-In a standard CMake project, press F12 on a resource name such as `app::images::logo`, `app::raw::sample_config_json`, or `app::strings::welcome` to open its source. String references open the key in `resources/strings/default.properties`. Resource navigation works before the generated resource header exists.
+In a standard CMake project, press F12 on a resource name such as `app::images::logo`, `app::raw::sample_config_json`, or `app::strings::welcome` to open its source. String references open the key in `resources/strings/default.properties`. Type `app::images::`, `app::raw::` or `app::strings::` to complete identifiers. Hover for content and source information. The resource index supports literal project-local `huxerui_add_resources(... ROOT ... NAMESPACE ...)` declarations, warns on missing or ambiguous references in known namespaces and works before the generated header exists.
+
+Open a trusted HuxerUI CMake project with Microsoft C/C++ enabled. With the default C/C++ settings, IntelliSense automatically uses the project's SDK headers and host compiler before the first build. HuxerUI supplies this configuration in memory. It leaves user settings and project files untouched. Existing C/C++ settings or another active configuration provider can take precedence.
+
+On a new CMake build, HuxerUI requests `CMAKE_EXPORT_COMPILE_COMMANDS` when supported. Once the compilation database is available, IntelliSense uses per-file compiler flags and maps HCG entries to handwritten sources. For clangd, run **HuxerUI: Export Compilation Database** after a build and choose where to save `compile_commands.json`. Repeat after changing targets or compiler flags.
 
 ## Debug with VS Code
 
@@ -86,3 +79,7 @@ Use the debugger toolbar or **HuxerUI: Stop** to end the session.
 Run `npm ci` and `npm run package:vsix`. In a normal VS Code window, run **Extensions: Install from VSIX...** and select the generated `huxerui-*.vsix` file.
 
 The HuxerUI extension pack installs Microsoft C/C++ and CMake Tools with HuxerUI. You can manage each companion extension independently.
+
+## Regression checks
+
+Run `npm run test:preview` with `HUXERUI_HOME` set to an installed SDK. The VS Code integration suite in `test/workflow.cjs` runs via `--extensionTestsPath` with this project as `--extensionDevelopmentPath`, an empty temporary workspace and a current SDK. Set `HUXERUI_TEST_PACKAGE=1` to exercise packaging as well.

@@ -5,22 +5,16 @@ import * as vscode from 'vscode';
 import { readAbis } from './abi';
 import { androidDeviceAbis, readyDevices } from './devices';
 import { Diagnostics } from './diagnostics';
-import { canBuild, hostTarget, inspectProjects, isTarget, Project, Target } from './projects';
-import { Sdk, sdkEnvironment, SdkSelection } from './sdk';
+import { canBuild, hostTarget, inspectProjects, isTarget, Project, ProjectStore, Target } from './projects';
+import { windowsPackageEnvironment } from './sourceSdk';
+import { defaults, isOptimization, isLto } from './preferences';
+import { Sdk, sdkCommand, sdkEnvironment, SdkSelection } from './sdk';
 
 export const actions = ['doctor', 'build', 'run', 'watch', 'package'] as const;
 export type Action = typeof actions[number];
 export type Configuration = 'debug' | 'release';
 export type Optimization = 'default' | 'size' | 'minsize';
 export type Lto = 'on' | 'off';
-
-export function isOptimization(value: unknown): value is Optimization {
-  return value === 'default' || value === 'size' || value === 'minsize';
-}
-
-export function isLto(value: unknown): value is Lto {
-  return value === 'on' || value === 'off';
-}
 
 const labels: Record<Action, string> = {
   doctor: 'Diagnose Environment',
@@ -38,6 +32,7 @@ export interface RunOptions {
   abis?: string[];
   optimization?: Optimization;
   lto?: Lto;
+  format?: 'appimage' | 'deb' | 'rpm';
 }
 
 export interface Invocation {
@@ -53,11 +48,6 @@ interface ToolchainTask {
   cancelled: boolean;
 }
 
-export function defaultTarget(project: Project): Target | undefined {
-  const available = project.platforms.filter(canBuild);
-  return available.find(target => target === hostTarget) ?? (available.length === 1 ? available[0] : undefined);
-}
-
 function isAction(action: unknown): action is Action {
   return typeof action === 'string' && (actions as readonly string[]).includes(action);
 }
@@ -66,7 +56,7 @@ export function canRun(project: Project, action: Action): boolean {
   if (action === 'doctor') {
     return true;
   }
-  if (project.buildSystem === 'mcpp') {
+  if (project.buildSystem === 'mcpp' && !project.platforms.length) {
     return action === 'build' || (action === 'run' && project.runnable);
   }
   return project.platforms.some(canBuild);
@@ -85,6 +75,10 @@ interface TaskOverrides {
   completed?: (code: number) => void;
 }
 
+export async function supportsMcpp(sdk: Sdk): Promise<boolean> {
+  return /build \[platform-list\].*--build-system cmake\|mcpp/.test(await sdkCommand(sdk, ['--help'], sdk.root));
+}
+
 export function invocationFor(project: Project, options: RunOptions, sdk?: Sdk): Invocation {
   const { action, target, device, abis, optimization, lto } = options;
   const configuration = options.configuration ?? (action === 'package' ? 'release' : 'debug');
@@ -92,7 +86,10 @@ export function invocationFor(project: Project, options: RunOptions, sdk?: Sdk):
   if (!canRun(project, action)) {
     throw new Error('This action is unavailable for the selected project. Check its enabled targets and build system.');
   }
-  if (project.buildSystem === 'mcpp') {
+  if (project.buildSystem === 'mcpp' && (!sdk || !project.platforms.length)) {
+    if (action === 'watch' || action === 'package' || (target && target !== hostTarget)) {
+      throw new Error('Use a current HuxerUI CLI and a platform-enabled mcpp app for this operation.');
+    }
     // mcpp resolves the framework dependency through the project's manifest and lockfile.
     const args = action === 'doctor' ? ['--version'] : [action];
     if (action !== 'doctor' && configuration === 'release') {
@@ -105,8 +102,10 @@ export function invocationFor(project: Project, options: RunOptions, sdk?: Sdk):
   }
   const executable = sdk.cli;
   const env = sdkEnvironment(sdk);
+  if (project.buildSystem === 'cmake') env.CMAKE_EXPORT_COMPILE_COMMANDS ??= 'ON';
   if (action === 'doctor') {
-    const args = target ? ['doctor', target, '--sdk', sdk.root] : ['doctor', '--sdk', sdk.root];
+    const args = target ? ['doctor', target] : ['doctor'];
+    if (project.buildSystem === 'cmake') args.push('--sdk', sdk.root);
     return { executable, args, cwd, env };
   }
   if (!target || !canBuild(target) || !project.platforms.includes(target)) {
@@ -115,7 +114,10 @@ export function invocationFor(project: Project, options: RunOptions, sdk?: Sdk):
   if (device && target !== 'android' && target !== 'ios') {
     throw new Error('Device selection is available for Android and iOS targets.');
   }
-  const args = [action === 'watch' ? 'run' : action, target, '--config', configuration, '--sdk', sdk.root];
+  const args = [action === 'watch' ? 'run' : action, target, '--config', configuration];
+  if (project.buildSystem === 'cmake') args.push('--sdk', sdk.root);
+  else args.push('--build-system', 'mcpp');
+  if (target === 'linux' && action === 'package' && options.format) args.push('--format', options.format);
   if (action === 'watch') {
     args.push('--watch');
   }
@@ -270,7 +272,7 @@ class CommandTerminal implements vscode.Pseudoterminal {
     }
     this.finished = true;
     this.timers.forEach(timer => clearTimeout(timer));
-    this.completed(code);
+    this.completed(this.stopped ? 130 : code);
     this.closes.fire(code);
     this.writes.dispose();
     this.closes.dispose();
@@ -280,22 +282,34 @@ class CommandTerminal implements vscode.Pseudoterminal {
 export class HuxerTasks implements vscode.TaskProvider, vscode.Disposable {
   private readonly active = new Map<string, CommandTerminal>();
   private readonly diagnostics = new Diagnostics();
+  private readonly previewDiagnostics = new Diagnostics();
+  private readonly previewTasks = new Map<string, CommandTerminal>();
+  private readonly status = new vscode.EventEmitter<{ root: vscode.Uri; message: string; error?: boolean; artifacts?: vscode.Uri }>();
+  readonly onStatus = this.status.event;
   private toolchainTask?: ToolchainTask;
 
-  constructor(private readonly sdkSelection: SdkSelection) {}
+  constructor(private readonly sdkSelection: SdkSelection, private readonly store: ProjectStore,
+              private readonly state: vscode.Memento) {}
+
+  async selectSdk(project: Project, prompt = true): Promise<Sdk | undefined> {
+    if (project.buildSystem === 'cmake') return this.sdkSelection.resolve(project.root, prompt);
+    if (!project.platforms.length) return;
+    const sdk = await this.sdkSelection.resolve(project.root, false).catch(() => undefined);
+    return sdk && await supportsMcpp(sdk) ? sdk : undefined;
+  }
 
   async provideTasks(): Promise<vscode.Task[]> {
     if (!vscode.workspace.isTrusted) {
       return [];
     }
-    const projects = (await Promise.all((vscode.workspace.workspaceFolders ?? [])
-      .map(folder => inspectProjects(folder)))).flat();
+    const projects = await this.store.all();
     return projects.flatMap(project => actions.filter(action => canRun(project, action)).flatMap(action => {
-      const target = defaultTarget(project);
+      const options = defaults(this.state, project, action);
+      const target = options.target;
       if (project.buildSystem === 'cmake' && action !== 'doctor' && !target) {
         return [];
       }
-      return [this.makeTask(project, { action, target })];
+      return [this.makeTask(project, options)];
     }));
   }
 
@@ -305,19 +319,24 @@ export class HuxerTasks implements vscode.TaskProvider, vscode.Disposable {
     if (!vscode.workspace.isTrusted || !folder || typeof folder === 'number' || !isAction(value.action)) {
       return undefined;
     }
-    const projectPath = value.project ?? '.';
+    await this.store.all();
+    const current = this.store.active;
+    const projectPath = value.project ?? (current?.folder.uri.toString() === folder.uri.toString()
+      ? path.relative(folder.uri.fsPath, current.root.fsPath) : '.');
     if (typeof projectPath !== 'string' || path.isAbsolute(projectPath) ||
         projectPath.split(/[\\/]/).includes('..')) {
       return undefined;
     }
     const root = vscode.Uri.joinPath(folder.uri, projectPath);
     const projects = await inspectProjects(folder, root);
-    const project = projects.find(project => !value.buildSystem || project.buildSystem === value.buildSystem);
+    const system = value.buildSystem ?? (current?.root.toString() === root.toString() ? current.buildSystem : undefined);
+    const project = projects.find(project => !system || project.buildSystem === system);
     if (!project || (value.target && !isTarget(value.target)) ||
         (value.configuration && value.configuration !== 'debug' && value.configuration !== 'release')) {
       return undefined;
     }
-    const target = value.target ?? defaultTarget(project);
+    const preferred = defaults(this.state, project, value.action, value.target);
+    const target = value.target ?? preferred.target;
     const abis = readAbis(target, value.abis);
     if (value.abis !== undefined && !abis) {
       return undefined;
@@ -325,11 +344,12 @@ export class HuxerTasks implements vscode.TaskProvider, vscode.Disposable {
     return this.makeTask(project, {
       action: value.action,
       target,
-      configuration: value.configuration,
-      device: typeof value.device === 'string' ? value.device : undefined,
-      abis,
-      optimization: isOptimization(value.optimization) ? value.optimization : undefined,
-      lto: isLto(value.lto) ? value.lto : undefined,
+      configuration: value.configuration ?? preferred.configuration,
+      device: typeof value.device === 'string' ? value.device : preferred.device,
+      abis: abis ?? preferred.abis,
+      optimization: isOptimization(value.optimization) ? value.optimization : preferred.optimization,
+      lto: isLto(value.lto) ? value.lto : preferred.lto,
+      format: ['appimage', 'deb', 'rpm'].includes(value.format ?? '') ? value.format : preferred.format,
     }, { definition: task.definition, name: task.name });
   }
 
@@ -359,15 +379,14 @@ export class HuxerTasks implements vscode.TaskProvider, vscode.Disposable {
     if (options.lto) {
       taskDefinition.lto = options.lto;
     }
+    if (options.format) taskDefinition.format = options.format;
     const label = labels[options.action] + (project.preview && options.action !== 'doctor' ? ' Preview' : '');
     const targetLabel = options.target ? ' (' + options.target + ')' : '';
     const task = new vscode.Task(definition ?? taskDefinition, project.folder,
-      name ?? label + targetLabel, 'HuxerUI', new vscode.CustomExecution(async () =>
+      name ?? label + targetLabel + ' · ' + path.basename(project.root.fsPath) + ' · ' + project.buildSystem, 'HuxerUI', new vscode.CustomExecution(async () =>
         this.terminal(project.root, async () => {
           // Tasks discovered by VS Code resolve the project's current SDK when they start.
-          const selected = project.buildSystem === 'cmake'
-            ? sdk ?? await this.sdkSelection.resolve(project.root, false)
-            : undefined;
+          const selected = sdk ?? await this.selectSdk(project, false);
           if (!sdk && selected && options.target === 'android' && (options.action === 'run' || options.action === 'watch')) {
             const devices = await readyDevices(selected, project, 'android');
             const device = options.device ? devices.find(item => item.id === options.device)
@@ -376,8 +395,19 @@ export class HuxerTasks implements vscode.TaskProvider, vscode.Disposable {
               return invocationFor(project, { ...options, device: device.id, abis: androidDeviceAbis(device, options.abis) }, selected);
             }
           }
-          return invocationFor(project, options, selected);
-        }, options.action, completed)));
+          const invocation = invocationFor(project, options, selected);
+          if (options.target === 'windows' && options.action === 'package' && project.buildSystem === 'cmake' && selected) {
+            if (options.configuration === 'debug') {
+              throw new Error('Windows cannot redistribute the Debug VC++ runtime. Package with Release.');
+            }
+            // The installer generates a second app.json. Keep it out of the CLI's normal run directory.
+            if (!options.abis?.length && process.arch === 'x64' && (await sdkCommand(selected, ['--help'], selected.root)).includes('--abi')) {
+              invocation.args.push('--abi', 'x86_64');
+            }
+            await windowsPackageEnvironment(invocation.env);
+          }
+          return invocation;
+        }, options.action, completed, project.preview, undefined, options.target)));
     if (options.action === 'build') {
       task.group = vscode.TaskGroup.Build;
     }
@@ -404,11 +434,12 @@ export class HuxerTasks implements vscode.TaskProvider, vscode.Disposable {
     ), signal);
   }
 
-  async buildForPreview(project: Project, invocation: Invocation, signal: AbortSignal): Promise<number> {
+  async buildForPreview(project: Project, invocation: Invocation, signal: AbortSignal,
+                        onOutput: (line: string) => void): Promise<number> {
     return this.executeAndWait(completed => {
       const task = new vscode.Task({ type: 'huxerui-preview-build', project: project.root.toString() },
-        project.folder, 'Build Web Preview', 'HuxerUI', new vscode.CustomExecution(async () =>
-          this.terminal(project.root, async () => invocation, 'build', completed, project.preview)));
+        project.folder, 'Build Live Preview', 'HuxerUI', new vscode.CustomExecution(async () =>
+          this.terminal(project.root, async () => invocation, 'build', completed, project.preview, onOutput)));
       task.presentationOptions = {
         reveal: vscode.TaskRevealKind.Silent, focus: false, panel: vscode.TaskPanelKind.Dedicated,
       };
@@ -448,6 +479,7 @@ export class HuxerTasks implements vscode.TaskProvider, vscode.Disposable {
 
     const request: ToolchainTask = { project: key, cancelled: false };
     this.toolchainTask = request;
+    this.status.fire({ root: project.root, message: 'Preparing toolchain…' });
     const subscriptions: vscode.Disposable[] = [];
     try {
       if (!await confirm() || request.cancelled) {
@@ -489,6 +521,7 @@ export class HuxerTasks implements vscode.TaskProvider, vscode.Disposable {
         subscription.dispose();
       }
       this.toolchainTask = undefined;
+      this.status.fire({ root: project.root, message: 'Toolchain setup finished.' });
     }
   }
 
@@ -506,33 +539,50 @@ export class HuxerTasks implements vscode.TaskProvider, vscode.Disposable {
   }
 
   private terminal(root: vscode.Uri, prepare: () => Promise<Invocation>, action?: Action,
-                   callback?: (code: number) => void, sourceRoot = root): CommandTerminal {
+                   callback?: (code: number) => void, sourceRoot = root, onOutput?: (line: string) => void,
+                   target?: Target): CommandTerminal {
     const id = root.toString();
+    // Live Preview owns a separate CMake tree and never writes the CLI's build or dist directories.
+    const active = onOutput ? this.previewTasks : this.active;
+    const diagnostics = onOutput ? this.previewDiagnostics : this.diagnostics;
+    const start = Date.now();
+    const label = action ? labels[action] : 'Create';
     const hasBuildOutput = action !== undefined && action !== 'doctor';
     const terminal = new CommandTerminal(
       () => {
-        if (this.active.has(id) || this.toolchainTask?.project === id) {
+        if (active.has(id) || (!onOutput && this.toolchainTask?.project === id)) {
           return false;
         }
-        this.active.set(id, terminal);
+        active.set(id, terminal);
+        if (!onOutput) this.status.fire({ root, message: label + '…' });
         if (hasBuildOutput) {
-          this.diagnostics.clear(root);
+          diagnostics.clear(root);
         }
         return true;
       },
       prepare,
       line => {
+        onOutput?.(line);
         // A watch session keeps its terminal open between builds. Clear stale Problems on each new build.
         if (action === 'watch' && /^Building \S+ \((debug|release)\)/.test(line)) {
-          this.diagnostics.clear(root);
+          diagnostics.clear(root);
         }
         if (hasBuildOutput) {
-          this.diagnostics.add(root, line, sourceRoot);
+          diagnostics.add(root, line, sourceRoot);
         }
       },
       code => {
-        if (this.active.get(id) === terminal) {
-          this.active.delete(id);
+        if (active.get(id) === terminal) {
+          active.delete(id);
+          if (!onOutput) {
+            const elapsed = ((Date.now() - start) / 1000).toFixed(1);
+            const result = code === 130 ? 'stopped' : code ? 'failed' : 'succeeded';
+            const artifacts = !code && action === 'package' && target ? vscode.Uri.joinPath(sourceRoot, 'dist', target) : undefined;
+            this.status.fire({ root, message: label + ' ' + result + ' · ' + elapsed + 's',
+              error: !!code && code !== 130, artifacts });
+          }
+        } else if (!onOutput) {
+          this.status.fire({ root, message: 'A task is already running in this project.', error: true });
         }
         callback?.(code);
       },
@@ -544,6 +594,9 @@ export class HuxerTasks implements vscode.TaskProvider, vscode.Disposable {
     for (const project of this.runningProjects()) {
       this.stop(project);
     }
+    for (const task of this.previewTasks.values()) task.close();
+    this.previewDiagnostics.dispose();
+    this.status.dispose();
     this.diagnostics.dispose();
   }
 }

@@ -2,10 +2,12 @@ import { constants } from 'node:fs';
 import * as fs from 'node:fs/promises';
 import * as path from 'node:path';
 import * as vscode from 'vscode';
+import { SourceFiles } from './generated';
 import { readAbis } from './abi';
 import { isMobile } from './devices';
 import { mobileDebugProjects, prepareMobileDebug } from './mobileDebug';
-import { canBuild, hostTarget, inspectProjects, isTarget, Project, selectProject, Target } from './projects';
+import { canBuild, hostTarget, inspectProjects, isTarget, Project, ProjectStore, Target } from './projects';
+import { defaults, readPreferences } from './preferences';
 import { sdkEnvironment, SdkSelection } from './sdk';
 import { HuxerTasks } from './tasks';
 import { prepareToolchain } from './toolchain';
@@ -24,6 +26,16 @@ const targetLabels: Record<Target, string> = {
 };
 
 const starting = new Set<string>();
+const desktop = new Map<string, vscode.DebugSession>();
+
+export function debugging(): string[] {
+  return [...desktop.keys(), ...mobileDebugProjects()];
+}
+
+export async function stopDesktopDebug(key: string): Promise<void> {
+  const session = desktop.get(key);
+  if (session) await vscode.debug.stopDebugging(session);
+}
 
 export function debugTargets(project: Project): Target[] {
   return project.buildSystem === 'cmake' ? project.platforms.filter(target =>
@@ -54,6 +66,7 @@ async function findDebugApp(projectRoot: string, sdkRoot: string, target: DebugT
   name: string;
   sourceDirectory: string;
   realProjectRoot: string;
+  directory: string;
 }> {
   const [realProjectRoot, realSdkRoot] = await Promise.all([fs.realpath(projectRoot), fs.realpath(sdkRoot)]);
   const buildRoot = path.join(projectRoot, '.huxerui', 'build');
@@ -89,7 +102,12 @@ async function findDebugApp(projectRoot: string, sdkRoot: string, target: DebugT
     const plan = path.join(integration, entry.name, 'Debug', 'app.json');
     return fs.readFile(plan, 'utf8').catch(() => undefined);
   }));
-  const available = plans.filter(plan => plan !== undefined);
+  const available = plans.filter((plan): plan is string => {
+    if (plan === undefined) return false;
+    const { target, artifact } = JSON.parse(plan);
+    return !(typeof target === 'string' && target.endsWith('_installer') && /-Installer\.exe$/i.test(artifact) &&
+      entries.some(entry => entry.name === target.slice(0, -'_installer'.length)));
+  });
   if (available.length !== 1) {
     throw new Error(available.length
       ? 'The Debug build produced more than one HuxerUI application plan.'
@@ -110,18 +128,14 @@ async function findDebugApp(projectRoot: string, sdkRoot: string, target: DebugT
     throw new Error('The HuxerUI Debug executable is missing or cannot be run at ' + program + '.');
   }
   const name = typeof plan.name === 'string' && plan.name ? plan.name : path.basename(program);
-  return { program, name, sourceDirectory, realProjectRoot };
+  return { program, name, sourceDirectory, realProjectRoot, directory };
 }
 
 function launchConfiguration(target: Target): vscode.DebugConfiguration {
   return { type: debugType, request: 'launch', name: 'HuxerUI: ' + targetLabels[target], target };
 }
 
-export async function debugProject(selected?: Project, options: DeviceOptions & { target?: Target } = {}): Promise<void> {
-  const project = selected ?? await selectProject();
-  if (!project) {
-    return;
-  }
+export async function debugProject(project: Project, options: DeviceOptions & { target?: Target } = {}): Promise<void> {
   const targets = debugTargets(project);
   if (!targets.length || (options.target && !targets.includes(options.target))) {
     throw new Error('Choose a HuxerUI CMake application or Library Preview with a debug target supported on this host.');
@@ -157,7 +171,7 @@ async function prepareDebug(sdkSelection: SdkSelection, tasks: HuxerTasks, proje
   }
 
   const key = project.root.toString();
-  if (starting.has(key) || mobileDebugProjects().includes(key)) {
+  if (starting.has(key) || debugging().includes(key)) {
     throw new Error('Stop the active HuxerUI debug launch for this project first.');
   }
   starting.add(key);
@@ -186,6 +200,7 @@ async function prepareDebug(sdkSelection: SdkSelection, tasks: HuxerTasks, proje
     // The compiler and VS Code can spell the same workspace differently when its path contains a symlink.
     const sourceMap = Object.fromEntries([app.sourceDirectory, app.realProjectRoot]
       .filter(directory => directory !== projectDirectory).map(directory => [directory, projectDirectory]));
+    Object.assign(sourceMap, await new SourceFiles(project.root).debuggerMappings(app.directory));
     const environment = Object.entries(sdkEnvironment(sdk)).flatMap(([name, value]) =>
       value !== undefined && (name === 'HUXERUI_HOME' || name.toUpperCase() === 'PATH') ? [{ name, value }] : []);
     const base = {
@@ -193,6 +208,7 @@ async function prepareDebug(sdkSelection: SdkSelection, tasks: HuxerTasks, proje
       type: adapter.type,
       request: 'launch',
       program: app.program,
+      huxeruiProject: key,
       args: options.args,
     };
     return target === 'macos' ? {
@@ -214,14 +230,29 @@ async function prepareDebug(sdkSelection: SdkSelection, tasks: HuxerTasks, proje
 }
 
 export function registerDebugConfigurations(context: vscode.ExtensionContext, sdkSelection: SdkSelection, tasks: HuxerTasks,
-                                            preferences: (project: Project, target: Target) => DeviceOptions): void {
-  context.subscriptions.push(vscode.debug.registerDebugConfigurationProvider(debugType, {
+                                            store: ProjectStore, changed: () => void): void {
+  context.subscriptions.push(vscode.debug.onDidStartDebugSession(session => {
+    const key = session.configuration.huxeruiProject;
+    if (key) desktop.set(key, session);
+    changed();
+  }), vscode.debug.onDidTerminateDebugSession(session => {
+    const key = session.configuration.huxeruiProject;
+    if (key && desktop.get(key) === session) desktop.delete(key);
+    changed();
+  }), vscode.debug.registerDebugConfigurationProvider(debugType, {
     async provideDebugConfigurations(folder, token) {
       if (!folder || !vscode.workspace.isTrusted || token?.isCancellationRequested) {
         return [];
       }
-      const project = (await inspectProjects(folder)).find(project => project.buildSystem === 'cmake');
-      return project ? debugTargets(project).map(launchConfiguration) : [];
+      const projects = (await store.all()).filter(project => project.folder.uri.toString() === folder.uri.toString());
+      projects.sort((a, b) => Number(b === store.active) - Number(a === store.active));
+      return projects.flatMap(project => {
+        const preferred = readPreferences(context.globalState, project).target;
+        const relative = path.relative(folder.uri.fsPath, project.root.fsPath).split(path.sep).join('/') || '.';
+        return debugTargets(project).sort((a, b) => Number(b === preferred) - Number(a === preferred)).map(target => ({
+          ...launchConfiguration(target), project: relative, name: path.basename(project.root.fsPath) + ' · ' + targetLabels[target],
+        }));
+      });
     },
     async resolveDebugConfiguration(folder, config, token) {
       try {
@@ -231,14 +262,18 @@ export function registerDebugConfigurations(context: vscode.ExtensionContext, sd
         if (!folder) {
           throw new Error('Open a HuxerUI project folder to start debugging.');
         }
-        const relative = config.project ?? '';
+        await store.all();
+        const active = store.active;
+        const relative = config.project ?? (active?.folder.uri.toString() === folder.uri.toString()
+          ? path.relative(folder.uri.fsPath, active.root.fsPath) : '');
         if (typeof relative !== 'string' || path.isAbsolute(relative) || relative.split(/[\\/]/).includes('..')) {
           throw new Error('The HuxerUI debug project must be relative to its workspace folder.');
         }
         const root = vscode.Uri.joinPath(folder.uri, relative);
         const project = (await inspectProjects(folder, root)).find(project => project.buildSystem === 'cmake');
         const available = project ? debugTargets(project) : [];
-        const target = config.target ?? available.find(item => item === hostTarget) ??
+        const preferred = project && readPreferences(context.globalState, project).target;
+        const target = config.target ?? (preferred && available.includes(preferred) ? preferred : undefined) ?? available.find(item => item === hostTarget) ??
           (available.length === 1 ? available[0] : undefined);
         if (!project || !isTarget(target) || target === 'web' || !available.includes(target)) {
           throw new Error('Choose a HuxerUI CMake application or Library Preview with a debug target supported on this host.');
@@ -254,9 +289,9 @@ export function registerDebugConfigurations(context: vscode.ExtensionContext, sd
         if (config.abis !== undefined && (!abis || !isMobile(target))) {
           throw new Error('Choose valid ABIs for the HuxerUI mobile debug target.');
         }
-        const defaults = preferences(project, target);
+        const options = defaults(context.globalState, project, 'run', target);
         const prepared = await prepareDebug(sdkSelection, tasks, project, target, {
-          device: config.device ?? defaults.device, abis: abis ?? defaults.abis, args: config.args,
+          device: config.device ?? options.device, abis: abis ?? (isMobile(target) ? options.abis : undefined), args: config.args,
         }, token);
         return prepared ? { ...prepared, name: config.name } : undefined;
       } catch (error) {

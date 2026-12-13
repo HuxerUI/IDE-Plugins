@@ -74,26 +74,30 @@ function needsMsvcEnvironment(error: unknown): boolean {
     /CMAKE_CXX_COMPILER not set|No CMAKE_CXX_COMPILER could be found/.test(stderr ?? '');
 }
 
-async function msvcEnvironment(): Promise<NodeJS.ProcessEnv> {
+export async function findVisualStudioFile(pattern: string): Promise<string> {
   const installHint = 'Install the Desktop development with C++ workload and a Windows SDK in Visual Studio Installer.';
   const programFiles = process.env['ProgramFiles(x86)'] ?? process.env.ProgramFiles;
   const locator = programFiles && path.join(programFiles, 'Microsoft Visual Studio', 'Installer', 'vswhere.exe');
   if (!locator || !(await fs.stat(locator).catch(() => undefined))?.isFile()) {
     throw new Error(installHint);
   }
-  const options = { windowsHide: true, timeout: 30_000 };
-  const { stdout: developerCommand } = await execFileAsync(locator, [
+  const { stdout } = await execFileAsync(locator, [
     '-latest', '-products', '*', '-requires', 'Microsoft.VisualStudio.Component.VC.Tools.x86.x64',
-    '-utf8', '-find', 'Common7\\Tools\\VsDevCmd.bat',
-  ], options);
-  if (!developerCommand.trim()) {
-    throw new Error(installHint);
-  }
+    '-utf8', '-find', pattern,
+  ], { windowsHide: true, timeout: 30_000 });
+  const files = stdout.trim().split(/\r?\n/).filter(path.isAbsolute);
+  if (!files.length) throw new Error(installHint);
+  return files.sort((a, b) => b.localeCompare(a, 'en', { numeric: true }))[0];
+}
+
+export async function msvcEnvironment(env = process.env): Promise<NodeJS.ProcessEnv> {
+  const developerCommand = await findVisualStudioFile('Common7\\Tools\\VsDevCmd.bat');
 
   // Run from the script directory so the installation path does not need cmd.exe quoting.
   const { stdout } = await execFileAsync(process.env.ComSpec ?? 'cmd.exe', [
     '/d', '/s', '/u', '/c', 'call .\\VsDevCmd.bat -no_logo -arch=x64 -host_arch=x64 >nul && set',
-  ], { ...options, cwd: path.dirname(developerCommand.trim()), windowsVerbatimArguments: true, encoding: 'utf16le' });
+  ], { windowsHide: true, timeout: 30_000, env, cwd: path.dirname(developerCommand),
+    windowsVerbatimArguments: true, encoding: 'utf16le' });
   return Object.fromEntries(stdout.split(/\r?\n/).flatMap(line => {
     const separator = line.indexOf('=');
     return separator > 0 ? [[line.slice(0, separator), line.slice(separator + 1)]] : [];
@@ -143,4 +147,18 @@ export async function buildSourceCli(root: string, storage: string, verify: (fil
   } finally {
     await fs.rm(stage, { recursive: true, force: true });
   }
+}
+
+export async function windowsPackageEnvironment(env: NodeJS.ProcessEnv): Promise<void> {
+  if (process.platform !== 'win32' || env.HUXERUI_CMAKE_EXECUTABLE) return;
+  // Older CMake releases can select the VC143 CRT even when the compiler uses VC145.
+  // Prefer Visual Studio's matching CMake for packaging without changing the host PATH.
+  const tools = env.VCToolsVersion ? env : await msvcEnvironment(env).catch(() => undefined);
+  if (!tools?.VSINSTALLDIR || !tools.VCToolsVersion?.startsWith('14.5')) return;
+  const bin = path.join(tools.VSINSTALLDIR, 'Common7', 'IDE', 'CommonExtensions', 'Microsoft', 'CMake', 'CMake', 'bin');
+  const cmake = path.join(bin, 'cmake.exe');
+  if (!(await fs.stat(cmake).catch(() => undefined))?.isFile()) return;
+  env.HUXERUI_CMAKE_EXECUTABLE = cmake;
+  const key = Object.keys(env).find(name => name.toUpperCase() === 'PATH') ?? 'PATH';
+  env[key] = [bin, env[key]].filter(Boolean).join(path.delimiter);
 }

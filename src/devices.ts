@@ -20,13 +20,15 @@ export function isMobile(target: unknown): target is MobileTarget {
   return target === 'android' || target === 'ios';
 }
 
-export async function readyDevices(sdk: Sdk, project: Project, target: MobileTarget): Promise<Device[]> {
+export async function readyDevices(sdk: Sdk, project: Project, target: MobileTarget, unavailable: string[] = []): Promise<Device[]> {
   const output = await sdkCommand(sdk, ['devices', target], project.root.fsPath);
   const ready: Device[] = [];
   for (const line of output.split(/\r?\n/)) {
     const match = /^\s*\[ready\]\s+(\S+)(?:\s+\((.+)\))?\s*$/.exec(line);
     if (match) {
       ready.push({ id: match[1], label: match[2] ?? match[1] });
+    } else if (/^\s*\[[^\]]+\]\s+\S/.test(line)) {
+      unavailable.push(line.trim());
     }
   }
   if (!ready.length) {

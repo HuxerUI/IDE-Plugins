@@ -147,19 +147,41 @@ interface SdkCandidates {
 }
 
 export class SdkSelection implements vscode.Disposable {
-  private readonly selectionChanged = new vscode.EventEmitter<void>();
+  private readonly selectionChanged = new vscode.EventEmitter<vscode.Uri | undefined>();
   private readonly sourceBuilds = new Map<string, PromiseLike<Sdk>>();
   private buildOutput?: vscode.OutputChannel;
   readonly onDidChangeSelection = this.selectionChanged.event;
 
+  private readonly cache = new Map<string, { until: number; result: Promise<SdkCandidates> }>();
+  private readonly configChanges = vscode.workspace.onDidChangeConfiguration(event => {
+    if (event.affectsConfiguration('huxerui')) this.invalidate();
+  });
+
+  private invalidate(root?: vscode.Uri): void {
+    this.cache.clear();
+    this.selectionChanged.fire(root);
+  }
+
   constructor(private readonly state: vscode.Memento, private readonly storage: string) {}
 
   dispose(): void {
+    this.configChanges.dispose();
     this.selectionChanged.dispose();
     this.buildOutput?.dispose();
   }
 
-  private async discover(root: vscode.Uri | undefined, required: string): Promise<SdkCandidates> {
+  private discover(root: vscode.Uri | undefined, required: string): Promise<SdkCandidates> {
+    checkTrust();
+    const key = projectKey(root) + ':' + required;
+    const cached = this.cache.get(key);
+    if (cached && cached.until > Date.now()) return cached.result;
+    const result = this.scan(root, required);
+    this.cache.set(key, { until: Date.now() + 15000, result });
+    void result.catch(() => this.cache.delete(key));
+    return result;
+  }
+
+  private async scan(root: vscode.Uri | undefined, required: string): Promise<SdkCandidates> {
     checkTrust();
     const config = configFor(root);
     const installed = new Set(config.get<string[]>('sdkPaths', []).filter(entry => typeof entry === 'string'));
@@ -254,7 +276,7 @@ export class SdkSelection implements vscode.Disposable {
       throw new Error('Select a HuxerUI source checkout managed by the extension before rebuilding its CLI.');
     }
     const sdk = await this.buildSource(selected.root);
-    this.selectionChanged.fire();
+    await this.save(root, sdk);
     return sdk;
   }
 
@@ -297,13 +319,18 @@ export class SdkSelection implements vscode.Disposable {
     });
   }
 
-  async resolve(root?: vscode.Uri, prompt = true): Promise<Sdk | undefined> {
+  private preference(root?: vscode.Uri) {
     checkTrust();
     const config = configFor(root);
     const required = config.get<string>('sdkVersion', '').trim();
     const configuredSource = config.get<string>('sourceCheckout', '');
     const saved = this.state.get<Sdk>(projectKey(root)) ??
       (required || configuredSource ? undefined : this.state.get<Sdk>(projectKey()));
+    return { config, required, configuredSource, saved };
+  }
+
+  async resolve(root?: vscode.Uri, prompt = true): Promise<Sdk | undefined> {
+    const { config, required, saved } = this.preference(root);
     if (saved) {
       const source = saved.type === 'source';
       const explicit = config.get<string>('sourceCli', '');
@@ -344,14 +371,34 @@ export class SdkSelection implements vscode.Disposable {
       : 'Select a HuxerUI SDK for this project first.');
   }
 
+  async headerRoot(root: vscode.Uri): Promise<string | undefined> {
+    const { config, required, configuredSource, saved } = this.preference(root);
+    // Resolving headers does not require building or running the CLI.
+    if (!required) {
+      const paths = [saved?.root, configuredSource, ...config.get<string[]>('sdkPaths', []), process.env.HUXERUI_HOME];
+      for (const dir of paths) {
+        if (dir && path.isAbsolute(dir) && await fileExists(path.join(dir, 'include', 'huxerui', 'huxerui.h'))) {
+          return fs.realpath(dir);
+        }
+      }
+    } else if (saved && matchVersion(saved, required)) {
+      const sdk = await inspectSdk(saved.root);
+      if (sdk?.version === required) return sdk.root;
+    }
+    const candidates = await this.discover(root, required);
+    return candidates.sources.find(source => source.configured)?.root ??
+      candidates.installed[0]?.root ?? candidates.sources[0]?.root;
+  }
+
   async select(root?: vscode.Uri): Promise<Sdk | undefined> {
     const required = configFor(root).get<string>('sdkVersion', '').trim();
+    this.cache.clear();
     return this.pickFrom(await this.discover(root, required), root, required);
   }
 
   async save(root: vscode.Uri | undefined, sdk: Sdk): Promise<void> {
     await this.state.update(projectKey(root), sdk);
-    this.selectionChanged.fire();
+    this.invalidate(root);
   }
 
   async choices(root?: vscode.Uri): Promise<SdkChoice[]> {
@@ -361,9 +408,9 @@ export class SdkSelection implements vscode.Disposable {
 
   private choiceItems(candidates: SdkCandidates, required: string): SdkChoice[] {
     const items: SdkChoice[] = [
-      ...candidates.installed.map(sdk => ({ label: 'HuxerUI ' + sdk.version, detail: sdk.root, sdk })),
+      ...candidates.installed.map(sdk => ({ label: 'Installed · ' + sdk.version, detail: sdk.root, sdk })),
       ...candidates.sources.map(source => ({
-        label: source.sdk ? 'Use HuxerUI Source Checkout' : 'Build CLI and Use Source Checkout',
+        label: source.sdk ? 'Source · ' + source.sdk.version : 'Build CLI and Use Source Checkout',
         detail: source.root, sdk: source.sdk, checkout: source.root,
       })),
       {
@@ -381,7 +428,7 @@ export class SdkSelection implements vscode.Disposable {
 
   private async pickFrom(candidates: SdkCandidates, root: vscode.Uri | undefined, required: string): Promise<Sdk | undefined> {
     const selection = await vscode.window.showQuickPick(this.choiceItems(candidates, required), {
-      placeHolder: required ? 'Choose HuxerUI ' + required : 'Choose a HuxerUI 0.5 SDK or current source checkout',
+      placeHolder: required ? 'Choose HuxerUI ' + required : 'Choose a HuxerUI SDK or current source checkout',
       matchOnDetail: true,
     });
     if (selection) {
@@ -444,11 +491,22 @@ export class SdkSelection implements vscode.Disposable {
     if (!sdk || !matchVersion(sdk, required)) {
       throw new Error(required
         ? 'Select a complete HuxerUI ' + required + ' SDK for this host.'
-        : 'Select a complete HuxerUI 0.5 SDK for this host, or a checkout with its built CLI.');
+        : 'Select a complete HuxerUI SDK for this host, or a checkout with its built CLI.');
     }
     if (bind) {
       await this.save(root, sdk);
     }
     return sdk;
   }
+}
+
+export async function staleSourceCli(sdk: Sdk): Promise<boolean> {
+  if (sdk.type !== 'source' || sdk.externalCli) return false;
+  const binary = await fs.stat(sdk.cli).catch(() => undefined);
+  if (!binary) return true;
+  const folder = path.join(sdk.root, 'tools', 'huxerui_cli');
+  const sources = await fs.readdir(folder, { recursive: true }).catch(() => []);
+  const files = sources.filter(name => /\.(?:cpp|h|hpp|cmake)$|CMakeLists\.txt$/.test(name));
+  return (await Promise.all(files.map(async file =>
+    (await fs.stat(path.join(folder, file)).catch(() => undefined))?.mtimeMs ?? 0))).some(time => time > binary.mtimeMs);
 }

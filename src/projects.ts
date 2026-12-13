@@ -94,7 +94,7 @@ export async function inspectProjects(folder: vscode.WorkspaceFolder, root = fol
       /\bhuxerui\s*=\s*\{\s*path\s*=/.test(manifest) ||
       /\bimport\s+huxerui\.rules\s*;/.test(rules))) {
     const runnable = /^\s*(?:kind|type)\s*=\s*["'](?:app|bin|exe)["']/m.test(manifest);
-    projects.push({ folder, root, buildSystem: 'mcpp', platforms: [], runnable });
+    projects.push({ folder, root, buildSystem: 'mcpp', platforms: runnable ? await readPlatforms(root) : [], runnable });
   }
   return projects;
 }
@@ -111,51 +111,136 @@ export async function chooseProject(projects: Project[]): Promise<Project | unde
   })), { placeHolder: 'Choose a HuxerUI project' }))?.project;
 }
 
-export async function projectsForFile(uri: vscode.Uri): Promise<Project[]> {
-  const folder = vscode.workspace.getWorkspaceFolder(uri);
-  if (folder) {
-    let directory = vscode.Uri.joinPath(uri, '..');
-    while (true) {
-      // A generated Preview uses the library's SDK selection and task scope.
-      if (path.basename(directory.fsPath) === 'preview' &&
-          path.basename(path.dirname(directory.fsPath)) === 'examples') {
-        const library = vscode.Uri.joinPath(directory, '..', '..');
-        if (vscode.workspace.getWorkspaceFolder(library)?.uri.toString() === folder.uri.toString()) {
-          const project = (await inspectProjects(folder, library))
-            .find(candidate => candidate.preview?.toString() === directory.toString());
-          if (project) {
-            return [project];
-          }
-        }
-      }
-      const projects = await inspectProjects(folder, directory);
-      if (projects.length) {
-        return projects;
-      }
-      if (directory.path === folder.uri.path) {
-        break;
-      }
-      const parent = vscode.Uri.joinPath(directory, '..');
-      if (parent.path === directory.path) {
-        break;
-      }
-      directory = parent;
-    }
-  }
-  return [];
+export function projectId(project: Project): string {
+  return project.buildSystem + ':' + project.root.toString();
 }
 
-export async function selectProject(choose = chooseProject): Promise<Project | undefined> {
-  const uri = vscode.window.activeTextEditor?.document.uri;
-  const enclosing = uri ? await projectsForFile(uri) : [];
-  if (enclosing.length) {
-    return choose(enclosing);
+export const excludeGenerated = '**/{.git,.huxerui,build,build-*,cmake-build-*,dist,node_modules,_deps,out}/**';
+
+export class ProjectStore implements vscode.Disposable {
+  private readonly changed = new vscode.EventEmitter<void>();
+  readonly onChange = this.changed.event;
+  private readonly refreshed = new vscode.EventEmitter<void>();
+  readonly onRefresh = this.refreshed.event;
+  private readonly options = new vscode.EventEmitter<void>();
+  readonly onOptions = this.options.event;
+  optionsChanged(): void { this.options.fire(); }
+  private readonly subscriptions: vscode.Disposable[];
+  private timer?: NodeJS.Timeout;
+  private scan?: vscode.CancellationTokenSource;
+  private pinned?: string;
+  private current?: string;
+  private projects: Project[] = [];
+  private initial: Promise<void>;
+
+  constructor(private readonly state: vscode.Memento) {
+    this.pinned = state.get<string>('huxerui.pinned');
+    const watcher = vscode.workspace.createFileSystemWatcher(
+      '**/{HuxerUIProject.cmake,CMakeLists.txt,mcpp.toml,build.mcpp,platform/*}');
+    const refresh = (uri?: vscode.Uri) => {
+      if (uri && /\/(?:\.huxerui|build|dist|node_modules|_deps|out)\//.test(uri.path)) return;
+      clearTimeout(this.timer);
+      this.timer = setTimeout(() => { this.initial = this.refresh(); }, 250);
+    };
+    this.subscriptions = [
+      watcher, watcher.onDidCreate(refresh), watcher.onDidDelete(refresh), watcher.onDidChange(refresh),
+      vscode.workspace.onDidChangeWorkspaceFolders(() => refresh()),
+      vscode.workspace.onDidGrantWorkspaceTrust(() => refresh()),
+      vscode.window.onDidChangeActiveTextEditor(() => this.follow()),
+    ];
+    this.initial = this.refresh();
   }
-  const roots = (await Promise.all((vscode.workspace.workspaceFolders ?? []).map(folder =>
-    inspectProjects(folder)))).flat();
-  if (roots.length) {
-    return choose(roots);
+
+  private async refresh(): Promise<void> {
+    this.scan?.cancel();
+    this.scan?.dispose();
+    const scan = this.scan = new vscode.CancellationTokenSource();
+    try {
+      const folders = vscode.workspace.workspaceFolders ?? [];
+      const roots = new Map(folders.map(folder => [folder.uri.toString(), folder.uri]));
+      const markers = await vscode.workspace.findFiles('**/{HuxerUIProject.cmake,CMakeLists.txt,mcpp.toml,build.mcpp}',
+        excludeGenerated, undefined, scan.token);
+      for (const file of markers) {
+        const root = vscode.Uri.joinPath(file, '..');
+        roots.set(root.toString(), root);
+      }
+      const projects: Project[] = [];
+      const candidates = [...roots.values()];
+      for (let i = 0; i < candidates.length && !scan.token.isCancellationRequested; i += 16) {
+        const batch = await Promise.all(candidates.slice(i, i + 16).map(root => {
+          const folder = vscode.workspace.getWorkspaceFolder(root);
+          return folder ? inspectProjects(folder, root) : [];
+        }));
+        projects.push(...batch.flat());
+      }
+      if (scan.token.isCancellationRequested) return;
+      const previews = new Set(projects.map(p => p.preview?.toString()));
+      this.projects = projects.filter(p => !previews.has(p.root.toString()))
+        .sort((a, b) => a.root.path.localeCompare(b.root.path));
+      if (!this.projects.some(p => projectId(p) === this.pinned)) this.pinned = undefined;
+      this.follow(true);
+      this.refreshed.fire();
+    } catch (error) {
+      if (!scan.token.isCancellationRequested) console.warn('Unable to discover HuxerUI projects', error);
+    }
   }
+
+  private follow(force = false): void {
+    const uri = vscode.window.activeTextEditor?.document.uri;
+    const owner = uri && this.owners(uri)[0];
+    const previous = this.current;
+    const project = this.projects.find(p => projectId(p) === this.pinned) ?? owner ??
+      this.projects.find(p => projectId(p) === previous) ?? this.projects[0];
+    this.current = project && projectId(project);
+    void vscode.commands.executeCommand('setContext', 'huxerui.canPreview', !!hostTarget && !!uri && project?.buildSystem === 'cmake' &&
+      this.owners(uri).includes(project));
+    if (force || previous !== this.current) this.changed.fire();
+  }
+
+  owners(uri: vscode.Uri): Project[] {
+    const matches = this.projects.filter(({ root }) => {
+      if (uri.scheme !== root.scheme) return false;
+      if (uri.scheme !== 'file') return uri.authority === root.authority && uri.path.startsWith(root.path + '/');
+      // Microsoft C/C++ can request configurations with the entire Windows path uppercased.
+      const relative = path.relative(root.fsPath, uri.fsPath);
+      return relative !== '' && relative !== '..' && !relative.startsWith('..' + path.sep) && !path.isAbsolute(relative);
+    });
+    const depth = Math.max(...matches.map(p => p.root.path.length));
+    return matches.filter(p => p.root.path.length === depth);
+  }
+
+  get fixed(): boolean { return !!this.pinned; }
+  get active(): Project | undefined { return this.projects.find(p => projectId(p) === this.current); }
+
+  async pin(project?: Project): Promise<void> {
+    this.pinned = project && projectId(project);
+    this.follow(true);
+    await this.state.update('huxerui.pinned', this.pinned);
+  }
+
+  async all(): Promise<Project[]> {
+    await this.initial;
+    return this.projects;
+  }
+
+  async select(): Promise<Project | undefined> {
+    await this.initial;
+    if (this.active) return this.active;
+    return browseProject();
+  }
+
+  dispose(): void {
+    clearTimeout(this.timer);
+    this.scan?.cancel();
+    this.scan?.dispose();
+    this.changed.dispose();
+    this.refreshed.dispose();
+    this.options.dispose();
+    this.subscriptions.forEach(s => s.dispose());
+  }
+}
+
+async function browseProject(): Promise<Project | undefined> {
   const [selected] = await vscode.window.showOpenDialog({
     canSelectFiles: false,
     canSelectFolders: true,
@@ -177,5 +262,5 @@ export async function selectProject(choose = chooseProject): Promise<Project | u
   if (!projects.length) {
     throw new Error('The selected directory does not contain a recognized HuxerUI project.');
   }
-  return choose(projects);
+  return chooseProject(projects);
 }

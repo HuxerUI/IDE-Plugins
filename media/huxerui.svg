@@ -1,3 +1,5 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none">
-  <path d="M6 2H2v20h4 M18 2h4v20h-4 M8 6v12 M16 6v12 M8 12h8" stroke="#c5c5c5" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/>
+<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 240 240" fill="#c5c5c5">
+  <path d="M30 80 90 20V80L30 140Z M210 160 150 220V160L210 100Z"/>
+  <path d="M30 160 90 100h40L30 200Z M210 80 150 140h-40L210 40Z"/>
+  <path d="M30 220 90 160V220Z M210 20 150 80V20Z"/>
 </svg>

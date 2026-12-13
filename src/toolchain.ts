@@ -4,8 +4,9 @@ import * as path from 'node:path';
 import { promisify } from 'node:util';
 import * as vscode from 'vscode';
 import { isMobile } from './devices';
-import { Project, Target } from './projects';
+import { hostTarget, Project, Target } from './projects';
 import { Sdk, sdkEnvironment } from './sdk';
+import { msvcEnvironment } from './sourceSdk';
 import { Action, HuxerTasks } from './tasks';
 
 const execFileAsync = promisify(execFile);
@@ -99,10 +100,37 @@ function remediation(plan: Plan): string {
     check.label + (check.detail ? ': ' + check.detail : ''))).join('\n');
 }
 
+function toolchainFlags(project: Project, sdk: Sdk, target: Target, operation: Operation): string[] {
+  const flags = [target, '--operation', operation];
+  if (project.buildSystem === 'cmake') flags.push('--sdk', sdk.root);
+  return flags;
+}
+
+export async function showEnvironment(project: Project, sdk: Sdk, target: Target): Promise<boolean> {
+  const operation = 'run';
+  const plan = await diagnose(project, sdk, { target, operation }, toolchainFlags(project, sdk, target, operation));
+  const checks = plan.checks.filter(check => plan.targets[0].requires.includes(check.id));
+  const items = [
+    ...plan.projectErrors.map(label => ({ label: '$(error) ' + label })),
+    ...checks.map(check => ({
+      label: (check.status === 'ready' ? '$(pass) ' : '$(warning) ') + check.label,
+      description: check.status, detail: check.detail || check.path,
+    })),
+    ...plan.actions.map(action => ({ label: '$(tools) ' + action.description, description: action.kind })),
+  ];
+  const setup = { label: '$(gear) Set Up Toolchain' };
+  if (plan.actions.length) items.push(setup);
+  const chosen = await vscode.window.showQuickPick(items, {
+    title: 'HuxerUI · ' + target + ' · ' + (plan.targets[0].ready ? 'Ready' : 'Needs attention'),
+    placeHolder: 'Environment for Run · ' + sdk.version, matchOnDetail: true,
+  });
+  return chosen === setup;
+}
+
 async function prepareToolchainPlan(
   tasks: HuxerTasks, project: Project, sdk: Sdk, request: ToolchainRequest, standalone = false,
 ): Promise<Plan | undefined> {
-  const flags = [request.target, '--operation', request.operation, '--sdk', sdk.root];
+  const flags = toolchainFlags(project, sdk, request.target, request.operation);
   if (request.device) {
     flags.push('--device', request.device);
   }
@@ -153,51 +181,34 @@ export async function prepareToolchain(
   return Boolean(await prepareToolchainPlan(tasks, project, sdk, request, standalone));
 }
 
-export interface WebPreviewToolchain {
+export interface PreviewToolchain {
   cmake: string;
-  toolchainFile: string;
   generator: string;
   env: NodeJS.ProcessEnv;
 }
 
-export async function prepareWebPreviewToolchain(tasks: HuxerTasks, project: Project, sdk: Sdk):
-  Promise<WebPreviewToolchain | undefined> {
-  // Preview runs its own CMake build and can provide the Web shell itself.
-  const plan = await prepareToolchainPlan(tasks, project, sdk, { target: 'web', operation: 'build', hostOnly: true });
-  if (!plan) {
-    return undefined;
+export async function preparePreviewToolchain(tasks: HuxerTasks, project: Project, sdk: Sdk):
+  Promise<PreviewToolchain | undefined> {
+  if (!hostTarget) throw new Error('Live Preview needs a desktop C++ toolchain.');
+  const header = await fs.readFile(path.join(sdk.root, 'include', 'huxerui', 'app.h'), 'utf8').catch(() => '');
+  if (!header.includes('CreateOffscreenSession(')) {
+    throw new Error('Live Preview requires a HuxerUI SDK with offscreen rendering (0.6.0 or newer).');
   }
-  const readyTool = (id: string) => plan.checks.find(check => check.id === id && check.status === 'ready')?.path;
-  const cmake = readyTool('cmake');
-  const compiler = readyTool('web.emcc');
-  if (!cmake || !path.isAbsolute(cmake) || !compiler || !path.isAbsolute(compiler)) {
-    throw new Error('The selected SDK did not identify the CMake and Emscripten executables.');
+  // The preview supplies the desktop entry point even for mobile-only projects.
+  const plan = await prepareToolchainPlan(tasks, project, sdk, { target: hostTarget, operation: 'build', hostOnly: true });
+  if (!plan) return;
+  const cmake = plan.checks.find(check => check.id === 'cmake' && check.status === 'ready')?.path;
+  if (!cmake || !path.isAbsolute(cmake)) {
+    throw new Error('The selected SDK did not identify the CMake executable.');
   }
-  const compilerDir = path.dirname(await fs.realpath(compiler));
-  const toolchainFile = await fs.realpath(path.join(compilerDir, 'cmake', 'Modules', 'Platform', 'Emscripten.cmake'));
-  // The CLI can discover a managed emsdk that is not active in the extension host.
-  const env = sdkEnvironment(sdk);
+  const windows = hostTarget === 'windows';
+  let env = sdkEnvironment(sdk);
+  if (windows && !env.VCToolsInstallDir) env = await msvcEnvironment(env);
   const pathKey = Object.keys(env).find(key => key.toUpperCase() === 'PATH') ?? 'PATH';
-  env[pathKey] = [compilerDir, path.dirname(cmake), env[pathKey]].filter(Boolean).join(path.delimiter);
-  const emsdk = path.resolve(compilerDir, '..', '..');
-  const config = path.join(emsdk, '.emscripten');
-  if (await fs.stat(config).then(file => file.isFile(), () => false)) {
-    env.EMSDK = emsdk;
-    env.EM_CONFIG = config;
-  }
-  const python = readyTool('web.python');
-  if (python && !env.EMSDK_PYTHON) {
-    env.EMSDK_PYTHON = python;
-  }
-  let generator = process.env.CMAKE_GENERATOR;
-  if (!generator || !['Ninja', 'Ninja Multi-Config', 'Unix Makefiles', 'MinGW Makefiles', 'NMake Makefiles'].includes(generator)) {
-    const ninja = process.platform === 'win32' ? 'ninja.exe' : 'ninja';
-    const dirs = (process.env.PATH ?? '').split(path.delimiter).filter(path.isAbsolute);
-    if ((await Promise.all(dirs.map(dir => fs.stat(path.join(dir, ninja)).then(stat => stat.isFile(), () => false)))).includes(true)) {
-      generator = 'Ninja';
-    } else {
-      generator = process.platform === 'win32' ? 'MinGW Makefiles' : 'Unix Makefiles';
-    }
-  }
-  return { cmake, toolchainFile, generator, env };
+  env[pathKey] = [path.dirname(cmake), env[pathKey]].filter(Boolean).join(path.delimiter);
+  const ninja = windows ? 'ninja.exe' : 'ninja';
+  const dirs = env[pathKey].split(path.delimiter).filter(path.isAbsolute);
+  const found = await Promise.all(dirs.map(dir => fs.stat(path.join(dir, ninja)).then(stat => stat.isFile(), () => false)));
+  const generator = found.includes(true) ? 'Ninja' : windows ? 'NMake Makefiles' : 'Unix Makefiles';
+  return { cmake, generator, env };
 }

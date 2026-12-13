@@ -1,9 +1,9 @@
 import * as vscode from 'vscode';
-import { BuildSystem, isDirectory, Target, targets } from './projects';
-import { Sdk, sdkEnvironment, SdkSelection } from './sdk';
+import { BuildSystem, hostTarget, isDirectory, Target } from './projects';
+import { Sdk, sdkCommand, sdkEnvironment, SdkSelection } from './sdk';
 import { HuxerTasks } from './tasks';
 
-export const defaultAppPlatforms: readonly Target[] = targets.filter(target => target !== 'web');
+export const defaultAppPlatforms: readonly Target[] = hostTarget ? [hostTarget] : [];
 
 export interface ProjectInput {
   kind: 'app' | 'library';
@@ -39,6 +39,9 @@ export async function projectDestination(input: ProjectInput): Promise<vscode.Ur
   if (!isProjectName(input.name)) {
     throw new Error('Start the project name with a letter and use only letters, digits, underscores, or hyphens.');
   }
+  if (input.kind === 'library' && /[-_](?:[-_]|$)/.test(input.name)) {
+    throw new Error('Use single separators between words in a library name.');
+  }
   const idError = input.buildSystem === 'cmake' && projectIdError(input.projectId);
   if (idError) {
     throw new Error(idError);
@@ -60,7 +63,21 @@ export async function projectDestination(input: ProjectInput): Promise<vscode.Ur
 
 export async function generateProject(input: ProjectInput, root: vscode.Uri, sdk: Sdk,
                                       sdkSelection: SdkSelection, tasks: HuxerTasks): Promise<void> {
-  const args = ['create', input.kind, input.name, '--build', input.buildSystem, '--agent', 'none'];
+  const help = await sdkCommand(sdk, ['--help'], sdk.root);
+  const args = createArguments(input, help);
+  const code = await tasks.create(vscode.workspace.getWorkspaceFolder(input.parent), root, {
+    executable: sdk.cli, args, cwd: input.parent.fsPath, env: sdkEnvironment(sdk),
+  });
+  if (code !== 0) {
+    throw new Error('Project creation did not complete. See the task terminal for details.');
+  }
+  await finishProject(input, root, sdk, sdkSelection);
+}
+
+export function createArguments(input: ProjectInput, help: string): string[] {
+  const flag = help.includes('--build-system') ? '--build-system' : '--build';
+  const args = ['create', input.kind, input.name, flag, input.buildSystem, '--agent', 'none'];
+  if (help.includes('--yes')) args.push('--yes');
   if (input.buildSystem === 'cmake') {
     args.push('--id', input.projectId);
     if (input.kind === 'app' && !input.platforms.length) {
@@ -73,12 +90,10 @@ export async function generateProject(input: ProjectInput, root: vscode.Uri, sdk
   if (input.kind === 'app' && input.buildSystem === 'mcpp' && input.template) {
     args.push('--template', input.template);
   }
-  const code = await tasks.create(vscode.workspace.getWorkspaceFolder(input.parent), root, {
-    executable: sdk.cli, args, cwd: input.parent.fsPath, env: sdkEnvironment(sdk),
-  });
-  if (code !== 0) {
-    throw new Error('Project creation did not complete. See the task terminal for details.');
-  }
+  return args;
+}
+
+async function finishProject(input: ProjectInput, root: vscode.Uri, sdk: Sdk, sdkSelection: SdkSelection): Promise<void> {
   if (input.kind === 'library' && input.buildSystem === 'cmake' && input.platforms.includes('web')) {
     // The SDK creates a Web Preview but leaves the library's Web source folder to the caller.
     const webSources = vscode.Uri.joinPath(root, 'platform', 'web', 'src');

@@ -2,7 +2,7 @@
   "name": "huxerui",
   "displayName": "HuxerUI",
   "description": "Create, build, and run HuxerUI projects in Visual Studio Code.",
-  "version": "0.2.2",
+  "version": "0.3.0",
   "publisher": "huxerui",
   "icon": "media/huxerui.png",
   "license": "MIT",
@@ -25,9 +25,16 @@
   "main": "./out/extension.js",
   "files": [
     "out/**/*.js",
+    "node_modules/vscode-cpptools/package.json",
+    "node_modules/vscode-cpptools/out/api.js",
+    "node_modules/vscode-cpptools/LICENSE",
+    "node_modules/@vscode/tree-sitter-wasm/package.json",
+    "node_modules/@vscode/tree-sitter-wasm/LICENSE",
+    "node_modules/@vscode/tree-sitter-wasm/wasm/tree-sitter.js",
+    "node_modules/@vscode/tree-sitter-wasm/wasm/tree-sitter.wasm",
+    "node_modules/@vscode/tree-sitter-wasm/wasm/tree-sitter-cpp.wasm",
     "media/*",
     "media/preview/*",
-    "node_modules/ws/**/*",
     "docs/design.md",
     "LICENSE",
     "README.md"
@@ -71,7 +78,7 @@
                   "android",
                   "ios"
                 ],
-                "description": "HuxerUI target. Defaults to the host's desktop target or the project's only supported debug target."
+                "description": "Debug target. Defaults to the selected supported target, then the desktop host."
               },
               "project": {
                 "type": "string",
@@ -123,8 +130,7 @@
           "id": "huxerui.projects",
           "name": "HuxerUI",
           "type": "webview",
-          "icon": "media/huxerui.svg",
-          "when": "workspaceFolderCount == 0 || huxerui.hasProject"
+          "icon": "media/huxerui.svg"
         }
       ]
     },
@@ -163,7 +169,8 @@
       },
       {
         "command": "huxerui.preview",
-        "title": "HuxerUI: Open Live Preview"
+        "title": "HuxerUI: Preview View Function",
+        "icon": "$(open-preview)"
       },
       {
         "command": "huxerui.watch",
@@ -180,6 +187,10 @@
       {
         "command": "huxerui.openArtifacts",
         "title": "HuxerUI: Open Artifacts"
+      },
+      {
+        "command": "huxerui.exportCompileCommands",
+        "title": "HuxerUI: Export Compilation Database"
       }
     ],
     "keybindings": [
@@ -197,26 +208,6 @@
           "default": "",
           "scope": "resource",
           "description": "Exact released SDK version for this project's CMake operations. Leave empty to use the project's selected SDK."
-        },
-        "huxerui.preview.hotReload": {
-          "type": "object",
-          "scope": "resource",
-          "additionalProperties": false,
-          "required": [
-            "source",
-            "factory"
-          ],
-          "description": "Optional fixed component for live preview. By default the extension detects the changed component on save.",
-          "properties": {
-            "source": {
-              "type": "string",
-              "description": "Path to the component source relative to the HuxerUI project root."
-            },
-            "factory": {
-              "type": "string",
-              "description": "Qualified name of the no-argument huxerui::View factory in the source file."
-            }
-          }
         },
         "huxerui.sdkPaths": {
           "type": "array",
@@ -331,24 +322,83 @@
               "off"
             ],
             "description": "Optional CMake link-time optimization override."
+          },
+          "format": {
+            "type": "string",
+            "enum": [
+              "appimage",
+              "deb",
+              "rpm"
+            ],
+            "description": "Linux package format."
+          }
+        }
+      },
+      {
+        "type": "huxerui-create",
+        "required": [
+          "path"
+        ],
+        "properties": {
+          "path": {
+            "type": "string"
+          }
+        }
+      },
+      {
+        "type": "huxerui-debug-build",
+        "required": [
+          "project"
+        ],
+        "properties": {
+          "project": {
+            "type": "string"
+          }
+        }
+      },
+      {
+        "type": "huxerui-toolchain-setup",
+        "required": [
+          "id"
+        ],
+        "properties": {
+          "id": {
+            "type": "string"
           }
         }
       }
-    ]
+    ],
+    "menus": {
+      "editor/context": [
+        {
+          "command": "huxerui.preview",
+          "when": "huxerui.canPreview && editorLangId == cpp",
+          "group": "navigation@5"
+        }
+      ],
+      "editor/title": [
+        {
+          "command": "huxerui.preview",
+          "when": "huxerui.canPreview && editorLangId == cpp",
+          "group": "navigation@5"
+        }
+      ]
+    }
   },
   "scripts": {
     "compile": "tsc -p .",
     "watch": "tsc -w -p .",
     "package:vsix": "npm exec --yes --package=@vscode/vsce@4.1.1 -- vsce package --allow-missing-repository --no-rewrite-relative-links",
-    "vscode:prepublish": "npm run compile"
+    "vscode:prepublish": "npm run compile",
+    "test:preview": "npm run compile && node --test test/preview.cjs"
   },
   "devDependencies": {
     "@types/node": "^22.0.0",
     "@types/vscode": "1.96.0",
-    "@types/ws": "^8.18.1",
     "typescript": "^5.9.3"
   },
   "dependencies": {
-    "ws": "^8.23.0"
+    "@vscode/tree-sitter-wasm": "0.3.1",
+    "vscode-cpptools": "^7.1.1"
   }
 }
