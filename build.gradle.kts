@@ -17,6 +17,7 @@ repositories {
 }
 
 dependencies {
+    implementation("com.github.weisj:jsvg:2.2.0")
     implementation("io.github.bonede:tree-sitter:0.26.6")
     implementation("io.github.bonede:tree-sitter-cpp:0.23.4")
     intellijPlatform {

@@ -1,5 +1,9 @@
 package org.huxerui.clion.resources;
 
+import com.github.weisj.jsvg.parser.LoaderContext;
+import com.github.weisj.jsvg.parser.SVGLoader;
+import com.github.weisj.jsvg.parser.resources.ResourcePolicy;
+import com.github.weisj.jsvg.view.ViewBox;
 import com.intellij.codeInsight.lookup.LookupElement;
 import com.intellij.codeInsight.lookup.LookupElementPresentation;
 import com.intellij.codeInsight.lookup.LookupElementRenderer;
@@ -9,16 +13,14 @@ import com.intellij.openapi.util.text.StringUtil;
 import com.intellij.openapi.vfs.VirtualFile;
 import com.intellij.psi.PsiElement;
 import com.intellij.psi.PsiFile;
-import com.intellij.ui.scale.ScaleContext;
-import com.intellij.util.SVGLoader;
 import org.jetbrains.annotations.NotNull;
 import org.jetbrains.annotations.Nullable;
 
-import java.awt.Image;
 import java.awt.RenderingHints;
 import java.awt.image.BufferedImage;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
+import java.io.InputStream;
 import java.util.Base64;
 import javax.imageio.ImageIO;
 import javax.swing.ImageIcon;
@@ -72,30 +74,29 @@ public final class HuxerUIResourceDocumentation extends AbstractDocumentationPro
             return null;
         }
         try (var stream = file.getInputStream()) {
-            Image source;
             if ("svg".equalsIgnoreCase(file.getExtension())) {
-                source = SVGLoader.load(file.toNioPath().toUri().toURL(), stream, ScaleContext.create(), limit, limit);
-            } else {
-                try (var data = ImageIO.createImageInputStream(stream)) {
-                    var readers = ImageIO.getImageReaders(data);
-                    if (!readers.hasNext()) {
-                        return null;
-                    }
-                    var reader = readers.next();
-                    try {
-                        reader.setInput(data);
-                        int max = Math.max(reader.getWidth(0), reader.getHeight(0));
-                        int step = Math.max(1, max / limit);
-                        var params = reader.getDefaultReadParam();
-                        params.setSourceSubsampling(step, step, 0, 0);
-                        source = reader.read(0, params);
-                    } finally {
-                        reader.dispose();
-                    }
+                return SvgPreview(stream, limit);
+            }
+            BufferedImage source;
+            try (var data = ImageIO.createImageInputStream(stream)) {
+                var readers = ImageIO.getImageReaders(data);
+                if (!readers.hasNext()) {
+                    return null;
+                }
+                var reader = readers.next();
+                try {
+                    reader.setInput(data);
+                    int max = Math.max(reader.getWidth(0), reader.getHeight(0));
+                    int step = Math.max(1, max / limit);
+                    var params = reader.getDefaultReadParam();
+                    params.setSourceSubsampling(step, step, 0, 0);
+                    source = reader.read(0, params);
+                } finally {
+                    reader.dispose();
                 }
             }
-            int width = source.getWidth(null);
-            int height = source.getHeight(null);
+            int width = source.getWidth();
+            int height = source.getHeight();
             double scale = Math.min(1, (double) limit / Math.max(width, height));
             var result = new BufferedImage(Math.max(1, (int) (width * scale)),
                     Math.max(1, (int) (height * scale)), BufferedImage.TYPE_INT_ARGB);
@@ -110,5 +111,29 @@ public final class HuxerUIResourceDocumentation extends AbstractDocumentationPro
         } catch (IOException | IllegalArgumentException ignored) {
             return null;
         }
+    }
+
+    static @Nullable BufferedImage SvgPreview(InputStream stream, int limit) {
+        var context = LoaderContext.builder().externalResourcePolicy(ResourcePolicy.DENY_EXTERNAL).build();
+        var document = new SVGLoader().load(stream, null, context);
+        if (document == null) {
+            return null;
+        }
+        var size = document.size();
+        float longest = Math.max(size.width, size.height);
+        if (size.width <= 0 || size.height <= 0 || !Float.isFinite(longest)) {
+            return null;
+        }
+        int width = Math.max(1, Math.round(size.width / longest * limit));
+        int height = Math.max(1, Math.round(size.height / longest * limit));
+        var result = new BufferedImage(width, height, BufferedImage.TYPE_INT_ARGB);
+        var graphics = result.createGraphics();
+        try {
+            graphics.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON);
+            document.render(null, graphics, new ViewBox(width, height));
+        } finally {
+            graphics.dispose();
+        }
+        return result;
     }
 }
