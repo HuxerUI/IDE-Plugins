@@ -1,0 +1,36 @@
+name: CLion
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'clion/**'
+      - '.github/workflows/clion.yml'
+  pull_request:
+    paths:
+      - 'clion/**'
+      - '.github/workflows/clion.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    defaults:
+      run:
+        working-directory: clion
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '21'
+      - run: ./gradlew --no-daemon test buildPlugin verifyPluginStructure
+      - uses: actions/upload-artifact@v4
+        with:
+          name: huxerui-clion
+          path: clion/build/distributions/*.zip
+          if-no-files-found: error
