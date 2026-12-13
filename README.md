@@ -4,8 +4,8 @@ Create, run, debug and preview [HuxerUI](https://github.com/HuxerUI/HuxerUI) app
 
 | IDE | Install | User guide and source |
 | --- | --- | --- |
-| VS Code 1.96+ | [Visual Studio Marketplace](https://marketplace.visualstudio.com/items?itemName=huxerui.huxerui) | [VS Code](vscode/README.md) |
-| CLion 2025.3+ | Search for **HuxerUI** in **Settings → Plugins → Marketplace** | [CLion](clion/README.md) |
+| VS Code 1.96+ | [Visual Studio Marketplace](https://marketplace.visualstudio.com/items?itemName=huxerui.huxerui) | [VS Code](VSCode/README.md) |
+| CLion 2025.3+ | Search for **HuxerUI** in **Settings → Plugins → Marketplace** | [CLion](CLion/README.md) |
 
 Use SDK 0.5.0 or later for project creation and CMake workflows. For View previews in both IDEs, use an SDK with offscreen rendering (0.6.0+) and a desktop C++ toolchain.
 
@@ -35,7 +35,7 @@ iOS debugging requires a booted simulator on macOS. View previews run on the des
 
 ## Development
 
-Open the plugin directory as the project root. The VS Code launch configuration lives in [vscode/](vscode/) and the CLion Gradle project lives in [clion/](clion/). Each plugin has its own dependencies, tests, packaging and release cycle.
+Open the plugin directory as the project root. The VS Code launch configuration lives in [VSCode/](VSCode/) and the CLion Gradle project lives in [CLion/](CLion/). Each plugin has its own dependencies, tests, packaging and release cycle.
 
 - Use the [shared feature checklist](docs/features.md) to plan behavior across IDEs. Update the comparison above when support changes.
 - Follow the [build and testing guide](docs/testing.md) to build either package and check the same sample in both IDEs.

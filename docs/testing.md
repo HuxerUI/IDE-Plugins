@@ -4,7 +4,7 @@ Run commands from the indicated plugin directory. Each [workflow](../.github/wor
 
 ## VS Code
 
-From [vscode/](../vscode/) with Node.js 24 and npm, run
+From [VSCode/](../VSCode/) with Node.js 24 and npm, run
 
 ```sh
 npm ci
@@ -14,20 +14,20 @@ npm run package:vsix
 
 The preview suite compiles the extension and checks C++ View discovery. Set `HUXERUI_HOME` to an installed SDK with offscreen rendering and install a desktop C++ toolchain and CMake to run the native rendering test. CI skips that test without an SDK. Install the resulting `huxerui-*.vsix` with **Extensions: Install from VSIX**.
 
-For extension-host tests, use an isolated profile and set `--extensionDevelopmentPath` to the absolute path to `vscode/`. Select one file with `--extensionTestsPath` per run.
+For extension-host tests, use an isolated profile and set `--extensionDevelopmentPath` to the absolute path to `VSCode/`. Select one file with `--extensionTestsPath` per run.
 
-- [Workflow](../vscode/test/workflow.cjs) uses an empty temporary workspace and a current SDK. Set `HUXERUI_TEST_PACKAGE=1` to exercise app packaging.
-- [IntelliSense](../vscode/test/intellisense.cjs) uses a fresh, trusted CMake app in the system temporary directory, Microsoft C/C++ and auto save off. Start without a `.vscode` directory.
+- [Workflow](../VSCode/test/workflow.cjs) uses an empty temporary workspace and a current SDK. Set `HUXERUI_TEST_PACKAGE=1` to exercise app packaging.
+- [IntelliSense](../VSCode/test/intellisense.cjs) uses a fresh, trusted CMake app in the system temporary directory, Microsoft C/C++ and auto save off. Start without a `.vscode` directory.
 
 ## CLion
 
-From [clion/](../clion/) with JDK 21, run
+From [CLion/](../CLion/) with JDK 21, run
 
 ```sh
 ./gradlew test buildPlugin verifyPluginStructure
 ```
 
-Use `gradlew.bat` on Windows. Gradle downloads CLion 2025.3 by default. See the [CLion guide](../clion/README.md#build-from-source) for local IDE and JDK overrides. Install the ZIP from `build/distributions/` using **Install Plugin from Disk**.
+Use `gradlew.bat` on Windows. Gradle downloads CLion 2025.3 by default. See the [CLion guide](../CLion/README.md#build-from-source) for local IDE and JDK overrides. Install the ZIP from `build/distributions/` using **Install Plugin from Disk**.
 
 ## Compare the same project in both IDEs
 
