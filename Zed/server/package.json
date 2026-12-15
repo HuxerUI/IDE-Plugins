@@ -1,0 +1,22 @@
+{
+  "name": "huxerui-zed-server",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Bundled LSP, DAP, MCP, project wizard, and browser Live Preview server for the HuxerUI Zed extension.",
+  "license": "MIT",
+  "engines": {
+    "node": ">=20.0.0"
+  },
+  "scripts": {
+    "typecheck": "tsc --noEmit",
+    "bundle": "esbuild src/main.ts --bundle --platform=node --format=cjs --target=node20 --loader:.cmake=text --loader:.cpp=text --loader:.html=text --minify-syntax --outfile=dist/server.cjs",
+    "bundle:test": "esbuild src/testing.ts --bundle --platform=node --format=cjs --target=node20 --loader:.cmake=text --loader:.cpp=text --loader:.html=text --outfile=out/testing.cjs",
+    "build": "npm run typecheck && npm run bundle",
+    "test": "npm run build && npm run bundle:test && node --test test/*.test.cjs"
+  },
+  "devDependencies": {
+    "@types/node": "^22.0.0",
+    "esbuild": "^0.25.0",
+    "typescript": "^5.9.3"
+  }
+}

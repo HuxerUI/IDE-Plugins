@@ -1,0 +1,46 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "HuxerUI Debug Configuration",
+  "type": "object",
+  "properties": {
+    "request": {
+      "type": "string",
+      "enum": ["launch", "attach"],
+      "default": "launch",
+      "description": "Debug request type. Use launch to build and debug a HuxerUI CMake app."
+    },
+    "target": {
+      "type": "string",
+      "enum": ["windows", "macos", "linux", "android", "ios"],
+      "description": "Debug target platform. Defaults to the current desktop host."
+    },
+    "project": {
+      "type": "string",
+      "description": "HuxerUI project directory relative to the worktree root."
+    },
+    "sdk": {
+      "type": "string",
+      "description": "Optional path to an installed HuxerUI SDK or source checkout."
+    },
+    "device": {
+      "type": "string",
+      "description": "Optional Android device serial or booted iOS Simulator UDID."
+    },
+    "abis": {
+      "type": "array",
+      "items": { "type": "string" },
+      "minItems": 1,
+      "description": "Optional canonical ABIs for Android or iOS Simulator debugging."
+    },
+    "args": {
+      "type": "array",
+      "items": { "type": "string" },
+      "description": "Command-line arguments passed to a desktop application."
+    },
+    "adapter": {
+      "type": "string",
+      "description": "Optional path to a native DAP backend (lldb-dap, codelldb, or gdb)."
+    }
+  },
+  "additionalProperties": true
+}

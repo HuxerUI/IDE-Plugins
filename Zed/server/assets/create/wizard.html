@@ -1,0 +1,176 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Create HuxerUI Project · Zed</title>
+  <style>
+    :root { color-scheme: dark light; --bg: #14171d; --card: #1d212b; --border: #313847; --fg: #eef1f6; --muted: #98a2b3; --accent: #3b82f6; --ok: #22c55e; --err: #ef4444; }
+    @media (prefers-color-scheme: light) {
+      :root { --bg: #f3f5f8; --card: #ffffff; --border: #d0d7e2; --fg: #111827; --muted: #667085; --accent: #2563eb; }
+    }
+    * { box-sizing: border-box; }
+    body { margin: 0; min-height: 100vh; background: var(--bg); color: var(--fg); font: 14px/1.5 -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; display: grid; place-items: center; padding: 24px; }
+    .card { width: 100%; max-width: 560px; background: var(--card); border: 1px solid var(--border); border-radius: 12px; padding: 24px; box-shadow: 0 12px 40px rgba(0,0,0,0.28); }
+    h1 { margin: 0 0 4px; font-size: 20px; }
+    .sub { margin: 0 0 18px; color: var(--muted); font-size: 13px; }
+    .field { margin-bottom: 14px; }
+    label.title { display: block; font-weight: 600; margin-bottom: 5px; font-size: 13px; }
+    input[type=text], select { width: 100%; background: var(--bg); color: var(--fg); border: 1px solid var(--border); border-radius: 6px; padding: 8px 10px; font: inherit; }
+    .row { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+    .chips { display: flex; flex-wrap: wrap; gap: 8px; }
+    .chip { display: inline-flex; align-items: center; gap: 6px; padding: 5px 10px; border: 1px solid var(--border); border-radius: 999px; background: var(--bg); cursor: pointer; font-size: 13px; }
+    .hint { color: var(--muted); font-size: 12px; margin-top: 4px; }
+    .actions { display: flex; gap: 10px; justify-content: flex-end; margin-top: 20px; }
+    button { border: 1px solid var(--border); background: var(--bg); color: var(--fg); border-radius: 6px; padding: 8px 16px; font: inherit; font-weight: 600; cursor: pointer; }
+    button.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
+    button:disabled { opacity: 0.6; cursor: wait; }
+    pre#result { margin: 16px 0 0; padding: 12px; border-radius: 8px; border: 1px solid var(--border); background: var(--bg); font: 12px/1.5 ui-monospace, SFMono-Regular, Menlo, monospace; white-space: pre-wrap; word-break: break-word; }
+    pre#result[hidden] { display: none; }
+    pre#result.ok { border-color: var(--ok); }
+    pre#result.err { border-color: var(--err); color: #fca5a5; }
+  </style>
+</head>
+<body>
+  <div class="card">
+    <h1>Create HuxerUI Project</h1>
+    <p class="sub">__SDK_HINT__</p>
+    <form id="form">
+      <div class="row">
+        <div class="field">
+          <label class="title" for="kind">Project Type</label>
+          <select id="kind" name="kind">
+            <option value="app" selected>Application</option>
+            <option value="library">Library (with Preview App)</option>
+          </select>
+        </div>
+        <div class="field">
+          <label class="title" for="buildSystem">Build System</label>
+          <select id="buildSystem" name="buildSystem">
+            <option value="cmake" selected>CMake</option>
+            <option value="mcpp">mcpp</option>
+          </select>
+        </div>
+      </div>
+      <div class="field">
+        <label class="title" for="name">Project Name</label>
+        <input id="name" name="name" type="text" placeholder="MyHuxerApp" required autofocus />
+      </div>
+      <div class="field">
+        <label class="title" for="parent">Parent Directory</label>
+        <input id="parent" name="parent" type="text" value="__DEFAULT_PARENT__" required />
+      </div>
+      <div class="field" id="idField">
+        <label class="title" for="projectId">Project ID (CMake)</label>
+        <input id="projectId" name="projectId" type="text" placeholder="com.example.myhuxerapp" />
+      </div>
+      <div class="field" id="platformsField">
+        <label class="title">Target Platforms</label>
+        <div class="chips">
+          __PLATFORM_CHECKBOXES__
+        </div>
+        <div class="hint" id="platformHint">Choose target shells for the application.</div>
+      </div>
+      <div class="field" id="templateField" hidden>
+        <label class="title" for="template">mcpp Template</label>
+        <select id="template" name="template">
+          <option value="app" selected>App</option>
+          <option value="navigation">Navigation</option>
+        </select>
+      </div>
+      <div class="field">
+        <label class="title" for="sdk">SDK Path Override (optional)</label>
+        <input id="sdk" name="sdk" type="text" placeholder="__SDK_PLACEHOLDER__" />
+      </div>
+      <div class="actions">
+        <button type="button" id="cancel">Close</button>
+        <button type="submit" class="primary" id="submit">Create Project</button>
+      </div>
+    </form>
+    <pre id="result" hidden></pre>
+  </div>
+  <script>
+    const token = __TOKEN_JSON__;
+    const form = document.querySelector('#form');
+    const kind = document.querySelector('#kind');
+    const buildSystem = document.querySelector('#buildSystem');
+    const nameInput = document.querySelector('#name');
+    const idInput = document.querySelector('#projectId');
+    const idField = document.querySelector('#idField');
+    const platformsField = document.querySelector('#platformsField');
+    const platformHint = document.querySelector('#platformHint');
+    const templateField = document.querySelector('#templateField');
+    const result = document.querySelector('#result');
+    const submitBtn = document.querySelector('#submit');
+    let idTouched = false;
+
+    function deriveId(name) {
+      const cleaned = name.toLowerCase().replace(/[^a-z0-9]/g, '');
+      const seg = cleaned && /^[a-z]/.test(cleaned) ? cleaned : 'app' + cleaned;
+      return 'com.example.' + seg;
+    }
+
+    nameInput.addEventListener('input', () => {
+      if (!idTouched) idInput.value = nameInput.value ? deriveId(nameInput.value) : '';
+    });
+    idInput.addEventListener('input', () => { idTouched = idInput.value.trim().length > 0; });
+
+    function updateVisibility() {
+      const isCmake = buildSystem.value === 'cmake';
+      const isApp = kind.value === 'app';
+      idField.hidden = !isCmake;
+      platformsField.hidden = !isCmake;
+      templateField.hidden = isCmake || !isApp;
+      platformHint.textContent = isApp
+        ? 'Choose target shells for the application.'
+        : 'Optional native integration platforms (leave empty for a common library).';
+      if (!isApp) {
+        for (const box of form.querySelectorAll('input[name="platforms"]')) box.checked = false;
+      }
+    }
+    kind.addEventListener('change', updateVisibility);
+    buildSystem.addEventListener('change', updateVisibility);
+
+    document.querySelector('#cancel').addEventListener('click', () => {
+      fetch('/api/close?token=' + encodeURIComponent(token), { method: 'POST' }).finally(() => window.close());
+    });
+
+    form.addEventListener('submit', async e => {
+      e.preventDefault();
+      submitBtn.disabled = true;
+      result.hidden = false;
+      result.className = '';
+      result.textContent = 'Creating HuxerUI project…';
+      try {
+        const platforms = [...form.querySelectorAll('input[name="platforms"]:checked')].map(el => el.value);
+        const body = {
+          kind: kind.value,
+          buildSystem: buildSystem.value,
+          name: nameInput.value.trim(),
+          parent: document.querySelector('#parent').value.trim(),
+          projectId: idInput.value.trim(),
+          platforms,
+          template: document.querySelector('#template').value,
+          sdk: document.querySelector('#sdk').value.trim() || undefined,
+        };
+        const resp = await fetch('/api/create?token=' + encodeURIComponent(token), {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(body),
+        });
+        const data = await resp.json();
+        if (!resp.ok) throw new Error(data.error || 'Project creation failed.');
+        result.className = 'ok';
+        result.textContent = 'Project created at:\n' + data.root + '\n\n' +
+          'Generated Zed tasks & debug configs in .zed/.\n' +
+          'Open this folder in Zed (File -> Open) to start developing.';
+      } catch (err) {
+        result.className = 'err';
+        result.textContent = String(err.message || err);
+      } finally {
+        submitBtn.disabled = false;
+      }
+    });
+  </script>
+</body>
+</html>

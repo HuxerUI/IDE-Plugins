@@ -1,0 +1,27 @@
+{
+  "HuxerUI Composable Attribute": {
+    "prefix": "composable",
+    "body": ["[[huxerui::composable]]"],
+    "description": "Insert the HuxerUI composable attribute"
+  },
+  "HuxerUI Composable View": {
+    "prefix": "hview",
+    "body": [
+      "[[huxerui::composable]]",
+      "huxerui::View ${1:MyView}(${2}) {",
+      "  return ${3:huxerui::Text(\"Hello, HuxerUI!\")};",
+      "}"
+    ],
+    "description": "Define a HuxerUI composable View function"
+  },
+  "HuxerUI App Entry": {
+    "prefix": "happ",
+    "body": [
+      "[[huxerui::composable]]",
+      "huxerui::View App() {",
+      "  return ${1:huxerui::Text(\"Hello, HuxerUI!\")};",
+      "}"
+    ],
+    "description": "Define a HuxerUI App() entry View"
+  }
+}

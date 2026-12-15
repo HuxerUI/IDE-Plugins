@@ -29,6 +29,23 @@ From [CLion/](../CLion/) with JDK 21, run
 
 Use `gradlew.bat` on Windows. Gradle downloads CLion 2025.3 by default. See the [CLion guide](../CLion/README.md#build-from-source) for local IDE and JDK overrides. Install the ZIP from `build/distributions/` using **Install Plugin from Disk**.
 
+## Zed
+
+From [Zed/server/](../Zed/server/) with Node.js 20+ and npm, run
+
+```sh
+npm ci
+npm test
+```
+
+Then from [Zed/](../Zed/) with Rust and the `wasm32-wasip2` target installed, run
+
+```sh
+cargo build --target wasm32-wasip2 --release
+```
+
+Install locally in Zed via **zed: install dev extension** pointing at [Zed/](../Zed/).
+
 ## Compare the same project in both IDEs
 
 Use the same SDK, desktop toolchain and project in each IDE. Test in one IDE at a time so the two sessions do not compete for build outputs.

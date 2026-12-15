@@ -1,0 +1,24 @@
+id = "huxerui"
+name = "HuxerUI"
+version = "0.1.0"
+schema_version = 1
+authors = ["HuxerUI <https://github.com/HuxerUI>"]
+description = "Create, build, debug, edit, and live-preview HuxerUI C++ apps in Zed."
+repository = "https://github.com/HuxerUI/IDE-Plugins"
+license = "MIT"
+snippets = ["./snippets/cpp.json"]
+
+[language_servers.huxerui]
+name = "HuxerUI"
+languages = ["C++"]
+
+[debug_adapters.huxerui]
+schema_path = "debug_adapter_schemas/huxerui.json"
+
+[debug_locators.huxerui]
+
+[context_servers.huxerui]
+
+[slash_commands.huxerui-create]
+description = "Create a new HuxerUI app or library (run with no arguments to open the browser wizard)"
+requires_argument = false

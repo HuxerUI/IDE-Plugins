@@ -1,0 +1,249 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>HuxerUI Live Preview · __TITLE__</title>
+  <style>
+    :root { color-scheme: dark light; --bg: #181a1f; --panel: #22252c; --border: #333842; --fg: #e6e8ec; --muted: #98a2b3; --accent: #3b82f6; }
+    @media (prefers-color-scheme: light) {
+      :root { --bg: #f3f4f6; --panel: #ffffff; --border: #d0d5dd; --fg: #101828; --muted: #667085; --accent: #2563eb; }
+    }
+    * { box-sizing: border-box; }
+    html, body { margin: 0; height: 100%; background: var(--bg); color: var(--fg); font: 13px/1.4 -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; display: flex; flex-direction: column; overflow: hidden; }
+    header { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 8px 12px; background: var(--panel); border-bottom: 1px solid var(--border); }
+    select, input, button { background: var(--bg); color: var(--fg); border: 1px solid var(--border); border-radius: 5px; padding: 4px 8px; font: inherit; }
+    button { cursor: pointer; }
+    button:hover { border-color: var(--accent); }
+    #custom { display: inline-flex; align-items: center; gap: 4px; }
+    #custom input { width: 64px; }
+    #callForm { display: flex; align-items: center; gap: 6px; padding: 6px 12px; background: var(--panel); border-bottom: 1px solid var(--border); }
+    #callForm[hidden] { display: none; }
+    #sample { flex: 1; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
+    #statusBar { display: flex; justify-content: space-between; gap: 12px; padding: 4px 12px; background: var(--panel); border-bottom: 1px solid var(--border); color: var(--muted); font-size: 12px; }
+    #errorBox { margin: 0; padding: 8px 12px; background: #451a1a; color: #fecaca; border-bottom: 1px solid #991b1b; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px; max-height: 160px; overflow: auto; white-space: pre-wrap; }
+    #errorBox[hidden] { display: none; }
+    main { flex: 1; display: grid; place-items: center; overflow: auto; position: relative; padding: 16px; }
+    canvas { background: #fff; box-shadow: 0 8px 32px rgba(0, 0, 0, 0.35); outline: none; display: block; }
+    textarea#ime { position: fixed; left: -9999px; top: -9999px; width: 1px; height: 1px; opacity: 0; }
+  </style>
+</head>
+<body>
+  <header>
+    <strong id="fnName">__TITLE__</strong>
+    <select id="preset" title="Viewport preset">
+      <option value="auto">Responsive</option>
+      <option value="390x844">Phone (390×844)</option>
+      <option value="430x932">Large Phone (430×932)</option>
+      <option value="768x1024">Tablet (768×1024)</option>
+      <option value="1280x800">Desktop (1280×800)</option>
+      <option value="custom">Custom…</option>
+    </select>
+    <span id="custom" hidden>
+      <input id="w" type="number" min="1" max="4096" value="390" /> ×
+      <input id="h" type="number" min="1" max="4096" value="844" />
+    </span>
+    <select id="zoom" title="Zoom">
+      <option value="fit">Fit</option>
+      <option value="0.5">50%</option>
+      <option value="0.75">75%</option>
+      <option value="1" selected>100%</option>
+      <option value="1.5">150%</option>
+      <option value="2">200%</option>
+    </select>
+    <button id="edit" type="button" aria-expanded="false">Edit Call</button>
+    <button id="refresh" type="button">Refresh</button>
+    <button id="stop" type="button">Stop</button>
+  </header>
+  <form id="callForm" hidden>
+    <label for="sample">Sample call:</label>
+    <input id="sample" type="text" spellcheck="false" />
+    <button type="submit">Apply</button>
+    <button id="reset" type="button">Reset</button>
+  </form>
+  <div id="statusBar">
+    <output id="status">Connecting…</output>
+    <small id="sdkInfo"></small>
+  </div>
+  <pre id="errorBox" hidden></pre>
+  <main id="viewport">
+    <canvas tabindex="0"></canvas>
+    <textarea id="ime" aria-hidden="true"></textarea>
+  </main>
+  <script>
+    const token = __TOKEN_JSON__;
+    const ws = new WebSocket((location.protocol === 'https:' ? 'wss://' : 'ws://') + location.host + '/ws?token=' + encodeURIComponent(token));
+    ws.binaryType = 'arraybuffer';
+
+    const canvas = document.querySelector('canvas');
+    const ctx = canvas.getContext('2d');
+    const editor = document.querySelector('#ime');
+    const viewport = document.querySelector('#viewport');
+    const preset = document.querySelector('#preset');
+    const zoom = document.querySelector('#zoom');
+    const custom = document.querySelector('#custom');
+    const widthInput = document.querySelector('#w');
+    const heightInput = document.querySelector('#h');
+    const form = document.querySelector('#callForm');
+    const sample = document.querySelector('#sample');
+    const editBtn = document.querySelector('#edit');
+    const statusText = document.querySelector('#status');
+    const sdkInfo = document.querySelector('#sdkInfo');
+    const errorBox = document.querySelector('#errorBox');
+    const fnName = document.querySelector('#fnName');
+
+    let logicalWidth = 0;
+    let logicalHeight = 0;
+    let scale = 1;
+
+    function send(msg) {
+      if (ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify(msg));
+    }
+
+    function layout() {
+      if (!logicalWidth || !logicalHeight) return;
+      const availW = Math.max(1, viewport.clientWidth - 32);
+      const availH = Math.max(1, viewport.clientHeight - 32);
+      scale = zoom.value === 'fit'
+        ? Math.min(1, availW / logicalWidth, availH / logicalHeight)
+        : Number(zoom.value);
+      canvas.style.width = (logicalWidth * scale) + 'px';
+      canvas.style.height = (logicalHeight * scale) + 'px';
+    }
+
+    function resize() {
+      custom.hidden = preset.value !== 'custom';
+      const responsive = preset.value === 'auto';
+      const factor = Number(zoom.value) || 1;
+      const availW = Math.max(64, viewport.clientWidth - 32);
+      const availH = Math.max(64, viewport.clientHeight - 32);
+      const [w, h] = responsive
+        ? [availW / factor, availH / factor]
+        : custom.hidden
+          ? preset.value.split('x').map(Number)
+          : [widthInput.valueAsNumber, heightInput.valueAsNumber];
+      if (!(w >= 1 && h >= 1 && w <= 4096 && h <= 4096)) return;
+      layout();
+      send({ type: 'resize', width: Math.round(w), height: Math.round(h), scale: (window.devicePixelRatio || 1) * Math.max(1, factor) });
+    }
+
+    ws.addEventListener('open', () => {
+      statusText.textContent = 'Connected';
+      resize();
+    });
+    ws.addEventListener('close', () => {
+      statusText.textContent = 'Preview stopped (disconnected)';
+    });
+    ws.addEventListener('message', ({ data }) => {
+      if (data instanceof ArrayBuffer) {
+        if (data.byteLength < 16) return;
+        const view = new DataView(data);
+        const w = view.getUint32(0, true);
+        const h = view.getUint32(4, true);
+        logicalWidth = view.getUint32(8, true);
+        logicalHeight = view.getUint32(12, true);
+        layout();
+        if (canvas.width !== w) canvas.width = w;
+        if (canvas.height !== h) canvas.height = h;
+        const pixels = new Uint8ClampedArray(data, 16);
+        if (pixels.byteLength === w * h * 4) {
+          ctx.putImageData(new ImageData(pixels, w, h), 0, 0);
+        }
+        requestAnimationFrame(() => send({ type: 'ack' }));
+        return;
+      }
+      const msg = JSON.parse(data);
+      if (msg.type === 'target') {
+        fnName.textContent = msg.name || fnName.textContent;
+        document.title = 'HuxerUI Live Preview · ' + fnName.textContent;
+        if (msg.clear) ctx.clearRect(0, 0, canvas.width, canvas.height);
+        sample.defaultValue = msg.defaultCall || msg.call;
+        sample.value = msg.call;
+        if (msg.expand) {
+          form.hidden = false;
+          editBtn.setAttribute('aria-expanded', 'true');
+        }
+      } else if (msg.type === 'status') {
+        statusText.textContent = msg.message || '';
+        if (msg.sdk) sdkInfo.textContent = msg.sdk;
+        if (msg.error) {
+          errorBox.hidden = false;
+          errorBox.textContent = msg.error;
+        } else if (msg.clearError) {
+          errorBox.hidden = true;
+          errorBox.textContent = '';
+        }
+      }
+    });
+
+    for (const control of [preset, zoom, widthInput, heightInput]) control.addEventListener('change', resize);
+    document.querySelector('#refresh').addEventListener('click', () => send({ type: 'refresh' }));
+    document.querySelector('#stop').addEventListener('click', () => { send({ type: 'stop' }); window.close(); });
+    editBtn.addEventListener('click', () => {
+      form.hidden = !form.hidden;
+      editBtn.setAttribute('aria-expanded', String(!form.hidden));
+      if (!form.hidden) sample.focus();
+    });
+    form.addEventListener('submit', e => {
+      e.preventDefault();
+      if (sample.value.trim()) send({ type: 'call', call: sample.value.trim() });
+    });
+    document.querySelector('#reset').addEventListener('click', () => {
+      sample.value = sample.defaultValue;
+      send({ type: 'call', call: '' });
+    });
+    new ResizeObserver(resize).observe(viewport);
+
+    function coordinates(event) {
+      const rect = canvas.getBoundingClientRect();
+      return [(event.clientX - rect.left) / scale, (event.clientY - rect.top) / scale];
+    }
+    function modifiers(event) {
+      return (event.shiftKey ? 1 : 0) | (event.ctrlKey ? 2 : 0) | (event.altKey ? 4 : 0) | (event.metaKey ? 8 : 0);
+    }
+    function input(...args) {
+      send({ type: 'input', line: args.join(' ') });
+    }
+    const devices = { mouse: 0, touch: 1, pen: 2 };
+    const buttons = [1, 4, 2, 8, 16];
+    for (const [phase, name] of ['pointerdown', 'pointerup', 'pointermove', 'pointercancel'].entries()) {
+      canvas.addEventListener(name, event => {
+        event.preventDefault();
+        if (name === 'pointerdown') {
+          canvas.setPointerCapture(event.pointerId);
+          editor.focus({ preventScroll: true });
+        }
+        input('pointer', phase, event.pointerId, ...coordinates(event), devices[event.pointerType] ?? 0,
+          buttons[event.button] ?? 0, event.buttons, modifiers(event));
+      });
+    }
+    canvas.addEventListener('contextmenu', e => e.preventDefault());
+    canvas.addEventListener('wheel', event => {
+      event.preventDefault();
+      const unit = event.deltaMode === 1 ? 16 : event.deltaMode === 2 ? canvas.clientHeight : 1;
+      input('scroll', ...coordinates(event), event.deltaX * unit / scale, event.deltaY * unit / scale, modifiers(event));
+    }, { passive: false });
+
+    for (const name of ['keydown', 'keyup']) {
+      editor.addEventListener(name, event => {
+        if (event.isComposing || event.keyCode === 229) return;
+        const shortcut = event.ctrlKey || event.metaKey;
+        if (shortcut && event.code === 'KeyV') return;
+        if (!shortcut && event.key !== 'Dead') event.preventDefault();
+        const text = name === 'keydown' && !shortcut && [...event.key].length === 1 ? event.key : '';
+        input('key', Number(name === 'keyup'), event.code || 'Unknown', modifiers(event), Number(event.repeat), text);
+      });
+    }
+    function commit() {
+      const lines = editor.value.split(/\r?\n/);
+      editor.value = '';
+      for (const [index, line] of lines.entries()) {
+        if (index) input('key', 0, 'Enter', 0, 0);
+        if (line) input('text', line);
+      }
+    }
+    editor.addEventListener('compositionend', commit);
+    editor.addEventListener('input', event => { if (!event.isComposing) commit(); });
+  </script>
+</body>
+</html>
