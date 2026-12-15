@@ -31,6 +31,14 @@
         </div>
         <label for="create-sdk">SDK</label>
         <select id="create-sdk"><option>Finding SDKs…</option></select>
+        <fieldset id="platform-field" class="platform-options">
+          <legend>Target platforms</legend>
+          <div id="platforms" class="checks"></div>
+        </fieldset>
+        <fieldset class="platform-options">
+          <legend>AI skills</legend>
+          <label class="check-option"><input id="agent-skills" type="checkbox" checked>Include AI agent skills (.agents/skills)</label>
+        </fieldset>
         <details id="create-advanced">
           <summary>Advanced</summary>
           <div id="project-id-field">
@@ -38,10 +46,6 @@
             <input id="project-id" type="text" pattern="[a-z][a-z0-9]*(\.[a-z][a-z0-9]*)+" spellcheck="false"
                    placeholder="com.example.myapp" title="Use a lowercase reverse-domain ID. Start each segment with a letter.">
           </div>
-          <fieldset id="platform-field" class="platform-options">
-            <legend>Target platforms</legend>
-            <div id="platforms" class="checks"></div>
-          </fieldset>
           <fieldset id="library-platform-field" class="platform-options" aria-describedby="library-platform-help" hidden>
             <legend>Platform integrations</legend>
             <div id="library-platforms" class="checks"></div>

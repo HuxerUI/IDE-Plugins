@@ -1,10 +1,10 @@
 # HuxerUI for Visual Studio Code
 
-Development build of the HuxerUI extension for SDK 0.5 and newer. Live Preview requires SDK 0.6.0 or newer.
+Create, build, run, debug, and live-preview [HuxerUI](https://github.com/HuxerUI/HuxerUI) projects in Visual Studio Code. Works with HuxerUI SDK `0.5.0+` (latest `0.7.1`); Live Preview requires SDK `0.6.0+` with offscreen rendering.
 
-## Try the extension
+## Create or open a project
 
-Open **HuxerUI** in the Activity Bar or run **HuxerUI: Create Project**. Both open the same form, including in an empty folder. Enter a name, select a parent folder and check the SDK. CMake apps start with the desktop host selected. Expand **Advanced** to override the generated project ID, change platforms or select mcpp.
+Open **HuxerUI** in the Activity Bar or run **HuxerUI: Create Project**. Both open the same form, including in an empty folder. Enter a name, select a parent folder, check the SDK, choose **Target platforms** (CMake apps default to all native platforms except Web), and choose whether to **Include AI agent skills (`.agents/skills`)** (checked by default; uncheck to pass `--agent none`). Expand **Advanced** to override the generated project ID, choose library platform integrations, or switch to `mcpp`.
 
 The extension discovers projects inside workspace folders. It groups a library with its `examples/preview` app and follows the active editor. Choose a project in the sidebar to pin it, or click **Unpin** to follow the editor again. The sidebar, commands, Tasks and F5 share project preferences. Explicit task and launch options take precedence.
 

@@ -50,6 +50,8 @@ exports.run = async () => {
       platforms: [hostTarget], parent: folder.uri };
     assert(createArguments(input, 'create --build cmake').includes('--build'));
     assert(createArguments(input, 'create --build-system cmake').includes('--build-system'));
+    assert(!createArguments(input, 'create --build-system cmake').includes('--agent'));
+    assert(createArguments({ ...input, includeAgentSkills: false }, 'create --build-system cmake').includes('--agent'));
     const root = vscode.Uri.joinPath(folder.uri, input.name);
     await generateProject(input, root, sdk, sdks, tasks);
     await generateProject({ ...input, name: 'Widget', kind: 'library', platforms: [] },

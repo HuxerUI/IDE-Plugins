@@ -1,8 +1,0 @@
-<idea-plugin>
-    <extensions defaultExtensionNs="com.intellij">
-        <rdclient.actionCustomization backend="R#" actionId="GotoDeclaration" order="first"
-                implementationClass="org.huxerui.clion.resources.HuxerUINovaResourceNavigation"/>
-        <rdclient.actionCustomization backend="R#" actionId="QuickJavaDoc" order="first"
-                implementationClass="org.huxerui.clion.resources.HuxerUINovaResourceNavigation"/>
-    </extensions>
-</idea-plugin>

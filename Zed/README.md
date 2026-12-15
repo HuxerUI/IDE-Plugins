@@ -7,7 +7,7 @@ This extension compiles to a self-contained WebAssembly module (`wasm32-wasip2`)
 ## Requirements
 
 - Zed with extension API `0.7.0` support (Zed `0.205+`)
-- [HuxerUI SDK](https://github.com/HuxerUI/HuxerUI/releases) `0.5.0+` (or a source checkout with a built CLI)
+- [HuxerUI SDK](https://github.com/HuxerUI/HuxerUI/releases) `0.5.0+` (latest `0.7.1`, or a source checkout with a built CLI)
 - HuxerUI SDK `0.6.0+` with offscreen rendering and a desktop C++ toolchain for Live Preview
 - For debugging: `lldb-dap` (ships with Xcode or LLVM), `codelldb`, or `gdb` (`--interpreter=dap`) on `PATH` (or configured via `"adapter"` in `.zed/debug.json`)
 
@@ -27,8 +27,8 @@ Because Zed extensions cannot register arbitrary Command Palette actions or nati
 
 - **Agent Panel MCP Server (`[context_servers.huxerui]`)**: Works even in an empty folder. Exposes `huxerui_create_project`, `huxerui_doctor`, `huxerui_devices`, and `huxerui_generate_zed_configs` to Zed's Agent Panel.
 - **Slash Command (`/huxerui-create`)**:
-  - Run `/huxerui-create` (or `/huxerui-create wizard`) to launch a local browser creation form (`127.0.0.1` with a per-session token) with project type, build system, platforms, project ID, and SDK selection.
-  - Or create directly with arguments, e.g. `/huxerui-create app MyApp --build-system cmake --platforms macos,android` or `/huxerui-create library MyLib`.
+  - Run `/huxerui-create` (or `/huxerui-create wizard`) to launch a local browser creation form (`127.0.0.1` with a per-session token) with project type, build system, platforms (defaulting to all native platforms except Web for apps), AI agent skills (`.agents/skills`, enabled by default), project ID, and SDK selection.
+  - Or create directly with arguments, e.g. `/huxerui-create app MyApp --build-system cmake --platforms macos,android` (pass `--no-agent` to skip `.agents/skills`) or `/huxerui-create library MyLib`.
 - **Editor Code Action**: Inside any HuxerUI C++ file, invoke **HuxerUI: Create New Project (Browser Wizard)**.
 
 Every created project automatically gets `.zed/tasks.json` and `.zed/debug.json` generated for its targets.

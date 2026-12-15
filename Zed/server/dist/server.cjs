@@ -104,6 +104,12 @@ var wizard_default = `<!DOCTYPE html>
         </select>
       </div>
       <div class="field">
+        <label class="title">AI Skills</label>
+        <div class="chips">
+          <label class="chip"><input id="includeAgentSkills" name="includeAgentSkills" type="checkbox" checked /> Include AI agent skills (.agents/skills)</label>
+        </div>
+      </div>
+      <div class="field">
         <label class="title" for="sdk">SDK Path Override (optional)</label>
         <input id="sdk" name="sdk" type="text" placeholder="__SDK_PLACEHOLDER__" />
       </div>
@@ -176,6 +182,7 @@ var wizard_default = `<!DOCTYPE html>
           projectId: idInput.value.trim(),
           platforms,
           template: document.querySelector('#template').value,
+          includeAgentSkills: document.querySelector('#includeAgentSkills').checked,
           sdk: document.querySelector('#sdk').value.trim() || undefined,
         };
         const resp = await fetch('/api/create?token=' + encodeURIComponent(token), {
@@ -804,7 +811,7 @@ async function exportCompileCommands(project) {
 }
 
 // src/create/create.ts
-var execFileAsync2 = (0, import_node_util2.promisify)(import_node_child_process3.execFile), defaultAppPlatforms = hostTarget ? [hostTarget] : ["macos"];
+var execFileAsync2 = (0, import_node_util2.promisify)(import_node_child_process3.execFile), defaultAppPlatforms = targets.filter((target) => target !== "web");
 function isProjectName(name) {
   return /^[A-Za-z][A-Za-z0-9_-]*$/.test(name);
 }
@@ -818,8 +825,8 @@ function projectIdError(id) {
     return "Use a lowercase reverse-domain project ID such as com.example.myapp. Start each segment with a letter.";
 }
 function createArguments(input, help) {
-  let flag = help.includes("--build-system") ? "--build-system" : "--build", args = ["create", input.kind, input.name, flag, input.buildSystem, "--agent", "none"];
-  if (help.includes("--yes") && args.push("--yes"), input.buildSystem === "cmake") {
+  let flag = help.includes("--build-system") ? "--build-system" : "--build", args = ["create", input.kind, input.name, flag, input.buildSystem];
+  if (input.includeAgentSkills === !1 && args.push("--agent", "none"), help.includes("--yes") && args.push("--yes"), input.buildSystem === "cmake") {
     if (args.push("--id", input.projectId), input.kind === "app" && !input.platforms.length)
       throw new Error("Select at least one application platform.");
     input.platforms.length && args.push("--platform", input.platforms.join(","));
@@ -853,7 +860,8 @@ async function createProject(partial, sdkSettings = {}) {
     parent: path6.resolve(partial.parent),
     buildSystem,
     platforms,
-    template: partial.template
+    template: partial.template,
+    includeAgentSkills: partial.includeAgentSkills ?? !0
   }, destination = await validateProjectInput(input), sdk = partial.sdk ?? await resolveSdk(input.parent, sdkSettings);
   if (!sdk)
     throw new Error(
@@ -893,7 +901,7 @@ async function createProject(partial, sdkSettings = {}) {
   };
 }
 function parseCreateCliArgs(args, defaultParent) {
-  let parent = defaultParent, sdk, buildSystem = "cmake", platforms, projectId, template, positional = [];
+  let parent = defaultParent, sdk, buildSystem = "cmake", platforms, projectId, template, includeAgentSkills = !0, positional = [];
   for (let i = 0; i < args.length; i++) {
     let token = args[i];
     if (token === "--parent" && i + 1 < args.length)
@@ -917,14 +925,14 @@ function parseCreateCliArgs(args, defaultParent) {
       if (value !== "app" && value !== "navigation")
         throw new Error(`Invalid mcpp template "${value}": expected app or navigation.`);
       template = value;
-    } else token.startsWith("-") || positional.push(token);
+    } else token === "--no-agent" || token === "--no-skills" ? includeAgentSkills = !1 : token === "--agent" && i + 1 < args.length ? includeAgentSkills = args[++i].toLowerCase() !== "none" : token.startsWith("-") || positional.push(token);
   }
   if (!positional.length || positional[0] === "wizard" || positional[0] === "ui")
     return { mode: "wizard", parent, sdk };
   let kind = "app", name;
   if (positional[0] === "app" || positional[0] === "library" ? (kind = positional[0], name = positional[1]) : name = positional[0], !name)
     throw new Error("Specify a project name, e.g. `/huxerui-create app MyApp` or `/huxerui-create` to open the wizard.");
-  return { mode: "create", kind, name, parent, buildSystem, platforms, projectId, template, sdk };
+  return { mode: "create", kind, name, parent, buildSystem, platforms, projectId, template, includeAgentSkills, sdk };
 }
 function escapeHtml(text) {
   return text.replace(/[<>&"]/g, (ch) => ({ "<": "&lt;", ">": "&gt;", "&": "&amp;", '"': "&quot;" })[ch]);
@@ -3446,7 +3454,7 @@ var TOOLS = [
         platforms: {
           type: "array",
           items: { type: "string", enum: [...targets] },
-          description: "Target platforms for CMake projects (defaults to current host for apps, empty for libraries)."
+          description: "Target platforms for CMake projects (defaults to all native platforms except web for apps, empty for libraries)."
         },
         projectId: {
           type: "string",
@@ -3456,6 +3464,11 @@ var TOOLS = [
           type: "string",
           enum: ["app", "navigation"],
           description: "Optional template for mcpp applications."
+        },
+        includeAgentSkills: {
+          type: "boolean",
+          default: !0,
+          description: "Include AI agent skills (.agents/skills) in the new project (defaults to true; set false to pass --agent none)."
         },
         sdk: {
           type: "string",
@@ -3599,7 +3612,8 @@ var TOOLS = [
             buildSystem,
             platforms,
             projectId: typeof args.projectId == "string" ? args.projectId : void 0,
-            template: args.template === "navigation" ? "navigation" : args.template === "app" ? "app" : void 0
+            template: args.template === "navigation" ? "navigation" : args.template === "app" ? "app" : void 0,
+            includeAgentSkills: typeof args.includeAgentSkills == "boolean" ? args.includeAgentSkills : !0
           },
           settings
         );
@@ -3686,7 +3700,8 @@ ${url}
       buildSystem: parsed.buildSystem,
       platforms: parsed.platforms,
       projectId: parsed.projectId,
-      template: parsed.template
+      template: parsed.template,
+      includeAgentSkills: parsed.includeAgentSkills
     },
     parsed.sdk ? { sdk: parsed.sdk } : {}
   ), lines = [

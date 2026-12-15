@@ -1,0 +1,89 @@
+<idea-plugin>
+    <id>org.huxerui</id>
+    <name>HuxerUI</name>
+    <vendor url="https://github.com/HuxerUI">HuxerUI</vendor>
+
+    <depends>com.intellij.modules.platform</depends>
+    <depends optional="true" config-file="huxerui-clion.xml">com.intellij.modules.clion</depends>
+    <depends optional="true" config-file="huxerui-cmake.xml">com.intellij.cmake</depends>
+    <depends optional="true" config-file="huxerui-android-studio.xml">org.jetbrains.android</depends>
+    <depends optional="true" config-file="huxerui-mobile-debug.xml">com.intellij.nativeDebug</depends>
+    <depends optional="true" config-file="huxerui-nova.xml">org.jetbrains.plugins.clion.radler</depends>
+
+    <extensionPoints>
+        <extensionPoint name="hostIntegration"
+                        interface="org.huxerui.jetbrains.project.HuxerUIHostIntegration"
+                        dynamic="true"/>
+    </extensionPoints>
+
+    <extensions defaultExtensionNs="com.intellij">
+        <applicationService serviceImplementation="org.huxerui.jetbrains.settings.HuxerUISettings"/>
+        <projectService serviceImplementation="org.huxerui.jetbrains.project.HuxerUIProjectService"/>
+        <applicationConfigurable
+                id="org.huxerui.jetbrains.settings"
+                parentId="build"
+                displayName="HuxerUI"
+                instance="org.huxerui.jetbrains.settings.HuxerUIConfigurable"/>
+        <gotoDeclarationHandler
+                implementation="org.huxerui.jetbrains.resources.HuxerUIResourceGotoHandler"
+                order="first"/>
+        <completion.contributor language="C++"
+                implementationClass="org.huxerui.jetbrains.resources.HuxerUIResourceCompletionContributor"/>
+        <completion.contributor language="ObjectiveC"
+                implementationClass="org.huxerui.jetbrains.resources.HuxerUIResourceCompletionContributor"/>
+        <completion.contributor language="C++" order="first"
+                implementationClass="org.huxerui.jetbrains.editor.HuxerUIAttributeCompletionContributor"/>
+        <completion.contributor language="ObjectiveC" order="first"
+                implementationClass="org.huxerui.jetbrains.editor.HuxerUIAttributeCompletionContributor"/>
+        <lang.documentationProvider language="C++"
+                implementationClass="org.huxerui.jetbrains.resources.HuxerUIResourceDocumentation"/>
+        <lang.documentationProvider language="ObjectiveC"
+                implementationClass="org.huxerui.jetbrains.resources.HuxerUIResourceDocumentation"/>
+        <configurationType implementation="org.huxerui.jetbrains.run.HuxerUIConfigurationType"/>
+        <editorFactoryListener implementation="org.huxerui.jetbrains.preview.HuxerUIPreviewEditorListener"/>
+        <toolWindow id="HuxerUI Preview" anchor="right" icon="/icons/preview.svg"
+                    factoryClass="org.huxerui.jetbrains.preview.HuxerUIPreviewToolWindowFactory"/>
+        <postStartupActivity implementation="org.huxerui.jetbrains.project.HuxerUIProjectStartupActivity"/>
+        <notificationGroup id="HuxerUI" displayType="BALLOON"/>
+    </extensions>
+
+    <actions>
+        <action id="HuxerUI.PreviewAtCaret"
+                class="org.huxerui.jetbrains.preview.HuxerUIPreviewEditorListener$PreviewAtCaret"
+                text="Preview as HuxerUI View">
+            <add-to-group group-id="EditorPopupMenu" anchor="last"/>
+        </action>
+        <action id="HuxerUI.InstallSdk"
+                class="org.huxerui.jetbrains.sdk.InstallSdkAction"
+                text="Install HuxerUI SDK..."
+                description="Download and install the latest HuxerUI SDK from GitHub Releases"/>
+        <group id="HuxerUI.Tools" text="HuxerUI" popup="true">
+            <reference ref="HuxerUI.InstallSdk"/>
+            <group id="HuxerUI.SDKs" class="org.huxerui.jetbrains.sdk.HuxerUISdkActionGroup" text="SDK"/>
+            <group id="HuxerUI.Toolchain" class="org.huxerui.jetbrains.cli.HuxerUIToolchainActions" text="Toolchain"/>
+            <add-to-group group-id="ToolsMenu" anchor="last"/>
+        </group>
+        <group id="HuxerUI.DeviceSelector" class="org.huxerui.jetbrains.run.DeviceSelectorAction"
+                text="HuxerUI Run Target" description="Select a HuxerUI platform or device" popup="true">
+            <add-to-group group-id="RunToolbarMainActionGroup" anchor="before"
+                          relative-to-action="RunToolbarTopLevelExecutorActionGroup"/>
+            <add-to-group group-id="ToolbarRunGroup" anchor="before" relative-to-action="RunnerActions"/>
+            <add-to-group group-id="RunMenu" anchor="last"/>
+        </group>
+        <action id="HuxerUI.RunWithWatch"
+                class="org.huxerui.jetbrains.run.RunWithWatchAction"
+                icon="AllIcons.Actions.Restart" text="HuxerUI Run with Watch" description="Rebuild and relaunch after source changes">
+            <add-to-group group-id="RunMenu" anchor="last"/>
+            <add-to-group group-id="RunToolbarMainActionGroup" anchor="after"
+                          relative-to-action="RunToolbarTopLevelExecutorActionGroup"/>
+            <add-to-group group-id="ToolbarRunGroup" anchor="after" relative-to-action="RunnerActions"/>
+        </action>
+        <group id="HuxerUI.Build" class="org.huxerui.jetbrains.build.HuxerUIBuildActionGroup"
+                text="HuxerUI Build and Package" popup="true">
+            <add-to-group group-id="BuildMenu" anchor="last"/>
+            <add-to-group group-id="RunToolbarMainActionGroup" anchor="after"
+                    relative-to-action="RunToolbarTopLevelExecutorActionGroup"/>
+            <add-to-group group-id="ToolbarRunGroup" anchor="after" relative-to-action="RunnerActions"/>
+        </group>
+    </actions>
+</idea-plugin>

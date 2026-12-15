@@ -1,0 +1,5 @@
+<idea-plugin>
+    <extensions defaultExtensionNs="org.huxerui">
+        <hostIntegration implementation="org.huxerui.jetbrains.project.ClionCMakeHostIntegration"/>
+    </extensions>
+</idea-plugin>

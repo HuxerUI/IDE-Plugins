@@ -19,15 +19,15 @@ For extension-host tests, use an isolated profile and set `--extensionDevelopmen
 - [Workflow](../VSCode/test/workflow.cjs) uses an empty temporary workspace and a current SDK. Set `HUXERUI_TEST_PACKAGE=1` to exercise app packaging.
 - [IntelliSense](../VSCode/test/intellisense.cjs) uses a fresh, trusted CMake app in the system temporary directory, Microsoft C/C++ and auto save off. Start without a `.vscode` directory.
 
-## CLion
+## JetBrains (CLion / Android Studio)
 
-From [CLion/](../CLion/) with JDK 21, run
+From [JetBrains/](../JetBrains/) with JDK 21, run
 
 ```sh
 ./gradlew test buildPlugin verifyPluginStructure
 ```
 
-Use `gradlew.bat` on Windows. Gradle downloads CLion 2025.3 by default. See the [CLion guide](../CLion/README.md#build-from-source) for local IDE and JDK overrides. Install the ZIP from `build/distributions/` using **Install Plugin from Disk**.
+Use `gradlew.bat` on Windows. Gradle downloads CLion 2025.3 by default. See the [JetBrains guide](../JetBrains/README.md#build-from-source) for local IDE and JDK overrides. Install the ZIP from `build/distributions/` using **Install Plugin from Disk**.
 
 ## Zed
 

@@ -1,0 +1,17 @@
+<idea-plugin>
+    <extensions defaultExtensionNs="org.huxerui">
+        <hostIntegration implementation="org.huxerui.jetbrains.project.AndroidStudioHostIntegration"/>
+    </extensions>
+
+    <actions>
+        <action id="HuxerUI.NewProject"
+                class="org.huxerui.jetbrains.project.HuxerUINewProjectAction"
+                icon="/icons/huxerui.svg"
+                text="New HuxerUI Project..."
+                description="Create a new HuxerUI application or library project">
+            <add-to-group group-id="WelcomeScreen.QuickStart" anchor="last"/>
+            <add-to-group group-id="NewProjectOrModuleGroup" anchor="last"/>
+            <add-to-group group-id="HuxerUI.Tools" anchor="first"/>
+        </action>
+    </actions>
+</idea-plugin>

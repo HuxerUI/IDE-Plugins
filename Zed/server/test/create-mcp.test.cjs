@@ -34,8 +34,25 @@ test('project creation argument builder, validation, slash command parser, and w
     'Usage: huxerui create --build-system --yes',
   );
   assert.deepEqual(cmakeArgs, [
-    'create', 'app', 'Demo', '--build-system', 'cmake', '--agent', 'none', '--yes',
+    'create', 'app', 'Demo', '--build-system', 'cmake', '--yes',
     '--id', 'com.example.demo', '--platform', 'macos,android',
+  ]);
+
+  const noSkillsArgs = createArguments(
+    {
+      kind: 'app',
+      name: 'Demo',
+      projectId: 'com.example.demo',
+      parent: '/tmp',
+      buildSystem: 'cmake',
+      platforms: ['macos'],
+      includeAgentSkills: false,
+    },
+    'Usage: huxerui create --build-system --yes',
+  );
+  assert.deepEqual(noSkillsArgs, [
+    'create', 'app', 'Demo', '--build-system', 'cmake', '--agent', 'none', '--yes',
+    '--id', 'com.example.demo', '--platform', 'macos',
   ]);
 
   const legacyMcppArgs = createArguments(
@@ -47,6 +64,7 @@ test('project creation argument builder, validation, slash command parser, and w
       buildSystem: 'mcpp',
       platforms: [],
       template: 'navigation',
+      includeAgentSkills: false,
     },
     'Usage: huxerui create --build',
   );
@@ -65,9 +83,15 @@ test('project creation argument builder, validation, slash command parser, and w
   assert.equal(parsed.name, 'UiKit');
   assert.deepEqual(parsed.platforms, ['macos', 'web']);
   assert.equal(parsed.projectId, 'org.demo.uikit');
+  assert.equal(parsed.includeAgentSkills, true);
+
+  const parsedNoAgent = parseCreateCliArgs(['app', 'Plain', '--no-agent'], '/work');
+  assert.equal(parsedNoAgent.mode, 'create');
+  assert.equal(parsedNoAgent.includeAgentSkills, false);
 
   const html = renderCreateWizardHtml('tok123', '/work');
   assert.match(html, /Create HuxerUI Project/);
+  assert.match(html, /includeAgentSkills/);
   assert.match(html, /"tok123"/);
   assert.match(html, /value="\/work"/);
 });

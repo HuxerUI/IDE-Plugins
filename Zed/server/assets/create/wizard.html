@@ -79,6 +79,12 @@
         </select>
       </div>
       <div class="field">
+        <label class="title">AI Skills</label>
+        <div class="chips">
+          <label class="chip"><input id="includeAgentSkills" name="includeAgentSkills" type="checkbox" checked /> Include AI agent skills (.agents/skills)</label>
+        </div>
+      </div>
+      <div class="field">
         <label class="title" for="sdk">SDK Path Override (optional)</label>
         <input id="sdk" name="sdk" type="text" placeholder="__SDK_PLACEHOLDER__" />
       </div>
@@ -151,6 +157,7 @@
           projectId: idInput.value.trim(),
           platforms,
           template: document.querySelector('#template').value,
+          includeAgentSkills: document.querySelector('#includeAgentSkills').checked,
           sdk: document.querySelector('#sdk').value.trim() || undefined,
         };
         const resp = await fetch('/api/create?token=' + encodeURIComponent(token), {

@@ -57,6 +57,7 @@ function saveDraft() {
     template: value('template'),
     appPlatforms: selectedPlatforms('platforms'),
     libraryPlatforms: selectedPlatforms('library-platforms'),
+    includeAgentSkills: byId('agent-skills').checked,
     creating,
   });
 }
@@ -364,6 +365,7 @@ window.addEventListener('message', ({ data: message }) => {
     for (const input of document.querySelectorAll('#platforms input, #library-platforms input')) {
       input.checked = input.defaultChecked;
     }
+    byId('agent-skills').checked = byId('agent-skills').defaultChecked;
     setStatus('create', '');
     changeMode(false);
   }
@@ -376,6 +378,9 @@ if (draft) {
   if (type) type.checked = true;
   byId('build-system').value = draft.buildSystem;
   byId('template').value = draft.template;
+  if (typeof draft.includeAgentSkills === 'boolean') {
+    byId('agent-skills').checked = draft.includeAgentSkills;
+  }
 }
 byId('create-form').addEventListener('input', () => {
   renderCreationOptions();
@@ -395,6 +400,7 @@ byId('create-form').addEventListener('submit', (event) => {
     name: value('name'), projectId: value('project-id'), kind: kind(), buildSystem: value('build-system'),
     platforms: selectedPlatforms(kind() === 'app' ? 'platforms' : 'library-platforms'),
     template: value('template'),
+    includeAgentSkills: byId('agent-skills').checked,
   });
 });
 byId('browse').addEventListener('click', () => send('browseParent'));

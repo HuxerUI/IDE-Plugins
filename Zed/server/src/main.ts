@@ -25,6 +25,7 @@ async function runCreateCommand(args: string[]): Promise<void> {
       platforms: parsed.platforms,
       projectId: parsed.projectId,
       template: parsed.template,
+      includeAgentSkills: parsed.includeAgentSkills,
     },
     parsed.sdk ? { sdk: parsed.sdk } : {},
   );

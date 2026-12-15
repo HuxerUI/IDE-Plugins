@@ -1,9 +1,9 @@
 import * as vscode from 'vscode';
-import { BuildSystem, hostTarget, isDirectory, Target } from './projects';
+import { BuildSystem, isDirectory, Target, targets } from './projects';
 import { Sdk, sdkCommand, sdkEnvironment, SdkSelection } from './sdk';
 import { HuxerTasks } from './tasks';
 
-export const defaultAppPlatforms: readonly Target[] = hostTarget ? [hostTarget] : [];
+export const defaultAppPlatforms: readonly Target[] = targets.filter(target => target !== 'web');
 
 export interface ProjectInput {
   kind: 'app' | 'library';
@@ -13,6 +13,7 @@ export interface ProjectInput {
   buildSystem: BuildSystem;
   platforms: Target[];
   template?: 'app' | 'navigation';
+  includeAgentSkills?: boolean;
 }
 
 export function isProjectName(name: string): boolean {
@@ -76,7 +77,8 @@ export async function generateProject(input: ProjectInput, root: vscode.Uri, sdk
 
 export function createArguments(input: ProjectInput, help: string): string[] {
   const flag = help.includes('--build-system') ? '--build-system' : '--build';
-  const args = ['create', input.kind, input.name, flag, input.buildSystem, '--agent', 'none'];
+  const args = ['create', input.kind, input.name, flag, input.buildSystem];
+  if (input.includeAgentSkills === false) args.push('--agent', 'none');
   if (help.includes('--yes')) args.push('--yes');
   if (input.buildSystem === 'cmake') {
     args.push('--id', input.projectId);

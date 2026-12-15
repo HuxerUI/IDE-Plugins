@@ -43,7 +43,7 @@ const TOOLS = [
         platforms: {
           type: 'array',
           items: { type: 'string', enum: [...targets] },
-          description: 'Target platforms for CMake projects (defaults to current host for apps, empty for libraries).',
+          description: 'Target platforms for CMake projects (defaults to all native platforms except web for apps, empty for libraries).',
         },
         projectId: {
           type: 'string',
@@ -53,6 +53,11 @@ const TOOLS = [
           type: 'string',
           enum: ['app', 'navigation'],
           description: 'Optional template for mcpp applications.',
+        },
+        includeAgentSkills: {
+          type: 'boolean',
+          default: true,
+          description: 'Include AI agent skills (.agents/skills) in the new project (defaults to true; set false to pass --agent none).',
         },
         sdk: {
           type: 'string',
@@ -226,6 +231,7 @@ export class HuxerMcpServer {
             platforms,
             projectId: typeof args.projectId === 'string' ? args.projectId : undefined,
             template: args.template === 'navigation' ? 'navigation' : (args.template === 'app' ? 'app' : undefined),
+            includeAgentSkills: typeof args.includeAgentSkills === 'boolean' ? args.includeAgentSkills : true,
           },
           settings,
         );

@@ -62,9 +62,11 @@ button:disabled, fieldset:disabled { opacity: .55; cursor: default; }
   display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 105px), 1fr)); gap: 6px;
 }
 .checks label { display: flex; align-items: center; gap: 5px; margin: 0; }
-.checks input { min-height: auto; }
+.checks input, .check-option input { min-height: auto; }
+.check-option { display: flex; align-items: center; gap: 6px; margin: 0; }
 .setting-pair > div { min-width: 0; }
 .actions { margin-top: 14px; }
+.actions + .inline { margin-top: 8px; gap: 6px; }
 details { margin-top: 12px; padding: 8px 0 0; border-top: 1px solid var(--vscode-sideBarSectionHeader-border, var(--vscode-editorWidget-border, transparent)); }
 summary { cursor: pointer; }
 .links { margin-top: 8px; }

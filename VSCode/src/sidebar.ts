@@ -257,6 +257,7 @@ class Sidebar implements vscode.WebviewViewProvider {
       buildSystem: message.buildSystem === 'mcpp' ? 'mcpp' : 'cmake',
       platforms: Array.isArray(message.platforms) ? [...new Set(message.platforms.filter(isTarget))] : [],
       template: message.template === 'navigation' ? 'navigation' : 'app',
+      includeAgentSkills: message.includeAgentSkills !== false,
     };
     let root: vscode.Uri;
     try {

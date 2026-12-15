@@ -5,7 +5,7 @@ import * as http from 'node:http';
 import * as path from 'node:path';
 import { promisify } from 'node:util';
 import createWizardHtml from '../../assets/create/wizard.html';
-import { BuildSystem, discoverProjects, hostTarget, isTarget, Target, targets } from '../core/projects';
+import { BuildSystem, discoverProjects, isTarget, Target, targets } from '../core/projects';
 import { resolveSdk, Sdk, sdkCommand, sdkEnvironment, SdkSettings } from '../core/sdk';
 import { writeZedWorkspaceConfigs } from '../editor/tasks';
 import { openUrlInBrowser } from '../core/util';
@@ -20,6 +20,7 @@ export interface ProjectInput {
   buildSystem: BuildSystem;
   platforms: Target[];
   template?: 'app' | 'navigation';
+  includeAgentSkills?: boolean;
 }
 
 export interface CreateProjectResult {
@@ -34,7 +35,7 @@ export interface CreateProjectResult {
   output: string;
 }
 
-export const defaultAppPlatforms: readonly Target[] = hostTarget ? [hostTarget] : ['macos'];
+export const defaultAppPlatforms: readonly Target[] = targets.filter(target => target !== 'web');
 
 export function isProjectName(name: string): boolean {
   return /^[A-Za-z][A-Za-z0-9_-]*$/.test(name);
@@ -56,7 +57,8 @@ export function projectIdError(id: string): string | undefined {
 
 export function createArguments(input: ProjectInput, help: string): string[] {
   const flag = help.includes('--build-system') ? '--build-system' : '--build';
-  const args = ['create', input.kind, input.name, flag, input.buildSystem, '--agent', 'none'];
+  const args = ['create', input.kind, input.name, flag, input.buildSystem];
+  if (input.includeAgentSkills === false) args.push('--agent', 'none');
   if (help.includes('--yes')) args.push('--yes');
   if (input.buildSystem === 'cmake') {
     args.push('--id', input.projectId);
@@ -106,6 +108,7 @@ export async function createProject(
     platforms?: Target[];
     projectId?: string;
     template?: 'app' | 'navigation';
+    includeAgentSkills?: boolean;
     sdk?: Sdk;
   },
   sdkSettings: SdkSettings = {},
@@ -125,6 +128,7 @@ export async function createProject(
     buildSystem,
     platforms,
     template: partial.template,
+    includeAgentSkills: partial.includeAgentSkills ?? true,
   };
 
   const destination = await validateProjectInput(input);
@@ -192,6 +196,7 @@ export type ParsedCreateCommand =
       platforms?: Target[];
       projectId?: string;
       template?: 'app' | 'navigation';
+      includeAgentSkills: boolean;
       sdk?: string;
     };
 
@@ -202,6 +207,7 @@ export function parseCreateCliArgs(args: string[], defaultParent: string): Parse
   let platforms: Target[] | undefined;
   let projectId: string | undefined;
   let template: 'app' | 'navigation' | undefined;
+  let includeAgentSkills = true;
   const positional: string[] = [];
 
   for (let i = 0; i < args.length; i++) {
@@ -230,6 +236,11 @@ export function parseCreateCliArgs(args: string[], defaultParent: string): Parse
         throw new Error(`Invalid mcpp template "${value}": expected app or navigation.`);
       }
       template = value;
+    } else if (token === '--no-agent' || token === '--no-skills') {
+      includeAgentSkills = false;
+    } else if (token === '--agent' && i + 1 < args.length) {
+      const value = args[++i].toLowerCase();
+      includeAgentSkills = value !== 'none';
     } else if (!token.startsWith('-')) {
       positional.push(token);
     }
@@ -251,7 +262,7 @@ export function parseCreateCliArgs(args: string[], defaultParent: string): Parse
     throw new Error('Specify a project name, e.g. `/huxerui-create app MyApp` or `/huxerui-create` to open the wizard.');
   }
 
-  return { mode: 'create', kind, name, parent, buildSystem, platforms, projectId, template, sdk };
+  return { mode: 'create', kind, name, parent, buildSystem, platforms, projectId, template, includeAgentSkills, sdk };
 }
 
 // --- Browser-Based Project Creation Wizard (Zero External Dependencies) ---
@@ -317,6 +328,7 @@ export async function runCreateWizardServer(defaultParent: string, sdkSettings: 
           projectId?: string;
           platforms?: Target[];
           template?: 'app' | 'navigation';
+          includeAgentSkills?: boolean;
           sdk?: string;
         };
         const { sdk: sdkPath, ...projectFields } = body;
