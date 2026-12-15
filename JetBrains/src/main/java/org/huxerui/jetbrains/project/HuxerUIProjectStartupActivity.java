@@ -1,6 +1,5 @@
 package org.huxerui.jetbrains.project;
 
-import com.intellij.ide.trustedProjects.TrustedProjects;
 import com.intellij.ide.trustedProjects.TrustedProjectsListener;
 import com.intellij.notification.NotificationAction;
 import com.intellij.notification.NotificationGroupManager;
@@ -11,6 +10,7 @@ import com.intellij.openapi.progress.Task;
 import com.intellij.openapi.project.Project;
 import com.intellij.openapi.startup.StartupActivity;
 import org.huxerui.jetbrains.HuxerUINotifications;
+import org.huxerui.jetbrains.cli.HuxerUICommand;
 import org.huxerui.jetbrains.run.DeviceSelectorAction;
 import org.huxerui.jetbrains.sdk.HuxerUISdkActionGroup;
 import org.huxerui.jetbrains.sdk.InstallSdkAction;
@@ -21,7 +21,7 @@ import java.nio.file.Path;
 public final class HuxerUIProjectStartupActivity implements StartupActivity {
     @Override
     public void runActivity(@NotNull Project project) {
-        if (!TrustedProjects.isProjectTrusted(project)) {
+        if (!HuxerUICommand.IsProjectTrusted(project)) {
             var connection = ApplicationManager.getApplication().getMessageBus().connect(project);
             connection.subscribe(TrustedProjectsListener.TOPIC, new TrustedProjectsListener() {
                 @Override
@@ -49,7 +49,7 @@ public final class HuxerUIProjectStartupActivity implements StartupActivity {
     }
 
     public static void Activate(Project project) {
-        if (project.isDisposed() || !TrustedProjects.isProjectTrusted(project)) {
+        if (project.isDisposed() || !HuxerUICommand.IsProjectTrusted(project)) {
             return;
         }
         HuxerUIProjectService service = HuxerUIProjectService.Get(project);
@@ -101,7 +101,7 @@ public final class HuxerUIProjectStartupActivity implements StartupActivity {
     }
 
     public static void ConfigureAfterSdkAvailable(Project project) {
-        if (project.isDisposed() || !TrustedProjects.isProjectTrusted(project)) {
+        if (project.isDisposed() || !HuxerUICommand.IsProjectTrusted(project)) {
             return;
         }
         var hosts = HuxerUIHostIntegration.All();

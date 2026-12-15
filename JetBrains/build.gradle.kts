@@ -83,7 +83,6 @@ intellijPlatform {
         }
     }
     pluginVerification {
-        ignoredProblemsFile = layout.projectDirectory.file("plugin-verifier-ignored-problems.txt")
         ides {
             if (clionPath.isPresent) {
                 local(clionPath)

@@ -3,12 +3,12 @@ package org.huxerui.jetbrains.run;
 import com.intellij.execution.ProgramRunnerUtil;
 import com.intellij.execution.RunManager;
 import com.intellij.execution.executors.DefaultRunExecutor;
-import com.intellij.ide.trustedProjects.TrustedProjects;
 import com.intellij.openapi.actionSystem.ActionUpdateThread;
 import com.intellij.openapi.actionSystem.AnActionEvent;
 import com.intellij.openapi.project.DumbAwareAction;
 import com.intellij.openapi.project.Project;
 import org.huxerui.jetbrains.cli.HuxerUIBuildOptions;
+import org.huxerui.jetbrains.cli.HuxerUICommand;
 import org.huxerui.jetbrains.project.HuxerUIHostIntegration;
 import org.huxerui.jetbrains.project.HuxerUIProjectService;
 import org.jetbrains.annotations.NotNull;
@@ -26,7 +26,7 @@ public final class RunWithWatchAction extends DumbAwareAction {
         boolean visible = service != null && service.ApplicationRoot() != null;
         event.getPresentation().setVisible(visible);
         var target = visible ? DeviceSelectorAction.ActiveDevice(project, service.Devices()) : null;
-        event.getPresentation().setEnabled(target != null && target.IsReady() && TrustedProjects.isProjectTrusted(project)
+        event.getPresentation().setEnabled(target != null && target.IsReady() && HuxerUICommand.IsProjectTrusted(project)
                 && !service.HasActiveTask() && service.SdkCli() != null);
     }
 

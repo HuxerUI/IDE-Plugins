@@ -54,9 +54,9 @@ public final class HuxerUIRunConfiguration extends RunConfigurationBase<RunConfi
     public void checkConfiguration() throws com.intellij.execution.configurations.RuntimeConfigurationException {
         HuxerUIProjectService service = HuxerUIProjectService.Get(getProject());
         if (platform_.equals("mcpp") && service.IsRunnableMcpp() && !watch_) {
-            if (!com.intellij.ide.trustedProjects.TrustedProjects.isProjectTrusted(getProject())) {
+            if (!HuxerUICommand.IsProjectTrusted(getProject())) {
                 throw new com.intellij.execution.configurations.RuntimeConfigurationError(
-                        "Trust this project in CLion before running mcpp");
+                        "Trust this project before running mcpp");
             }
             return;
         }

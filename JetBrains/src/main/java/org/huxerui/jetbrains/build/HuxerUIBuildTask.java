@@ -2,8 +2,6 @@ package org.huxerui.jetbrains.build;
 
 import com.intellij.build.BuildViewManager;
 import com.intellij.build.DefaultBuildDescriptor;
-import com.intellij.build.events.impl.FailureResultImpl;
-import com.intellij.build.events.impl.SuccessResultImpl;
 import com.intellij.build.progress.BuildProgress;
 import com.intellij.build.progress.BuildProgressDescriptor;
 import com.intellij.execution.configurations.GeneralCommandLine;
@@ -58,6 +56,7 @@ public final class HuxerUIBuildTask {
         }.queue();
     }
 
+    @SuppressWarnings("deprecation")
     public static boolean Execute(Project project, String title, Path root, Supplier<GeneralCommandLine> command,
             ProgressIndicator indicator) {
         indicator.setIndeterminate(true);
@@ -81,7 +80,7 @@ public final class HuxerUIBuildTask {
         try {
             indicator.checkCanceled();
             GeneralCommandLine line = command.get();
-            build.output("> " + line.getCommandLineString() + "\n", ProcessOutputType.SYSTEM);
+            build.output("> " + line.getCommandLineString() + "\n", true);
             var process = new KillableColoredProcessHandler(line);
             var output = new BuildOutput(build, root);
             process.addProcessListener(output);
@@ -101,18 +100,18 @@ public final class HuxerUIBuildTask {
             Integer exit_code = process.getExitCode();
             if (exit_code == null || exit_code != 0) {
                 String message = title + " exited with code " + exit_code;
-                build.finish(System.currentTimeMillis(), message, new FailureResultImpl(message));
+                build.fail(System.currentTimeMillis(), message);
                 return false;
             }
-            build.finish(System.currentTimeMillis(), "Finished", new SuccessResultImpl());
+            build.finish(System.currentTimeMillis(), false, "Finished");
             return true;
         } catch (ProcessCanceledException error) {
             build.cancel();
             throw error;
         } catch (Exception error) {
             String message = error.getMessage() == null ? error.getClass().getSimpleName() : error.getMessage();
-            build.output(message + "\n", ProcessOutputType.STDERR);
-            build.finish(System.currentTimeMillis(), "Failed", new FailureResultImpl(message, error));
+            build.output(message + "\n", false);
+            build.fail(System.currentTimeMillis(), "Failed");
             return false;
         }
     }
@@ -128,13 +127,16 @@ public final class HuxerUIBuildTask {
         }
 
         @Override
+        @SuppressWarnings("deprecation")
         public synchronized void onTextAvailable(@NotNull ProcessEvent event, @NotNull Key output_type) {
-            ProcessOutputType type = ProcessOutputType.fromKey(output_type);
-            build_.output(event.getText(), type == null ? ProcessOutputType.SYSTEM : type);
-            if (type == null || type == ProcessOutputType.SYSTEM) {
+            boolean stderr = ProcessOutputType.isStderr(output_type);
+            boolean stdout = ProcessOutputType.isStdout(output_type);
+            build_.output(event.getText(), !stderr);
+            if (!stdout && !stderr) {
                 return;
             }
-            StringBuilder pending = lines_.computeIfAbsent(type.getBaseOutputType(), key -> new StringBuilder());
+            ProcessOutputType base = stderr ? ProcessOutputType.STDERR : ProcessOutputType.STDOUT;
+            StringBuilder pending = lines_.computeIfAbsent(base, key -> new StringBuilder());
             pending.append(event.getText());
             int end;
             while ((end = pending.indexOf("\n")) >= 0) {

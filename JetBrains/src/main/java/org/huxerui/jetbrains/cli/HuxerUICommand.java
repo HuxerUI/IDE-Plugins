@@ -3,7 +3,6 @@ package org.huxerui.jetbrains.cli;
 import com.intellij.execution.configurations.GeneralCommandLine;
 import com.intellij.execution.process.CapturingProcessHandler;
 import com.intellij.execution.process.ProcessOutput;
-import com.intellij.ide.trustedProjects.TrustedProjects;
 import com.intellij.openapi.project.Project;
 import org.huxerui.jetbrains.project.HuxerUIProjectService;
 import org.huxerui.jetbrains.settings.HuxerUISettings.SdkLayout;
@@ -64,9 +63,14 @@ public final class HuxerUICommand {
         return output;
     }
 
+    @SuppressWarnings("deprecation")
+    public static boolean IsProjectTrusted(Project project) {
+        return com.intellij.ide.impl.TrustedProjects.isTrusted(project);
+    }
+
     public static void RequireTrusted(Project project) {
-        if (!TrustedProjects.isProjectTrusted(project)) {
-            throw new IllegalStateException("Trust this project in CLion before running HuxerUI tools.");
+        if (!IsProjectTrusted(project)) {
+            throw new IllegalStateException("Trust this project before running HuxerUI tools.");
         }
     }
 

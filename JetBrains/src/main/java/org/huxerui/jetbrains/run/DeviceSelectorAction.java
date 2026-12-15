@@ -4,7 +4,6 @@ import com.intellij.execution.RunManager;
 import com.intellij.execution.RunnerAndConfigurationSettings;
 import com.intellij.execution.configurations.RuntimeConfigurationError;
 import com.intellij.execution.configurations.RuntimeConfigurationException;
-import com.intellij.ide.trustedProjects.TrustedProjects;
 import com.intellij.openapi.actionSystem.ActionGroup;
 import com.intellij.openapi.actionSystem.ActionManager;
 import com.intellij.openapi.actionSystem.ActionUpdateThread;
@@ -20,6 +19,7 @@ import com.intellij.openapi.project.Project;
 import com.intellij.openapi.util.text.StringUtil;
 import org.huxerui.jetbrains.HuxerUINotifications;
 import org.huxerui.jetbrains.PlatformNames;
+import org.huxerui.jetbrains.cli.HuxerUICommand;
 import org.huxerui.jetbrains.project.HuxerUIHostIntegration;
 import org.huxerui.jetbrains.project.HuxerUIProjectService;
 import org.jetbrains.annotations.NotNull;
@@ -46,7 +46,7 @@ public final class DeviceSelectorAction extends ActionGroup implements DumbAware
         HuxerUIProjectService service = project == null ? null : HuxerUIProjectService.Get(project);
         boolean visible = service != null && service.ApplicationRoot() != null;
         event.getPresentation().setVisible(visible);
-        event.getPresentation().setEnabled(visible && TrustedProjects.isProjectTrusted(project)
+        event.getPresentation().setEnabled(visible && HuxerUICommand.IsProjectTrusted(project)
                 && service.SdkHome() != null);
         if (event.isFromActionToolbar()) {
             var presentation = event.getPresentation();

@@ -1,6 +1,5 @@
 package org.huxerui.jetbrains.sdk;
 
-import com.intellij.ide.trustedProjects.TrustedProjects;
 import com.intellij.openapi.actionSystem.ActionGroup;
 import com.intellij.openapi.actionSystem.ActionUpdateThread;
 import com.intellij.openapi.actionSystem.AnAction;
@@ -12,6 +11,7 @@ import com.intellij.openapi.project.DumbAwareAction;
 import com.intellij.openapi.project.Project;
 import com.intellij.openapi.ui.Messages;
 import org.huxerui.jetbrains.HuxerUINotifications;
+import org.huxerui.jetbrains.cli.HuxerUICommand;
 import org.huxerui.jetbrains.project.HuxerUIProjectService;
 import org.huxerui.jetbrains.project.HuxerUIProjectStartupActivity;
 import org.huxerui.jetbrains.settings.HuxerUISettings;
@@ -53,7 +53,7 @@ public final class HuxerUISdkActionGroup extends ActionGroup implements DumbAwar
                 InstallSdkAction.Install(project, version.strip(), null);
             }
         }));
-        if (TrustedProjects.isProjectTrusted(project)) {
+        if (HuxerUICommand.IsProjectTrusted(project)) {
             actions.add(DumbAwareAction.create("Build CLI and Use Source Checkout...",
                     ignored -> Browse(project, true)));
             if (current != null && SdkLayout.IsSource(current)) {
@@ -95,7 +95,7 @@ public final class HuxerUISdkActionGroup extends ActionGroup implements DumbAwar
                 SourceCliBuild.Queue(project, home);
             } else {
                 Apply(project, home.toString());
-                if (SdkLayout.IsSource(home) && SdkLayout.FindCli(home) == null && TrustedProjects.isProjectTrusted(project)
+                if (SdkLayout.IsSource(home) && SdkLayout.FindCli(home) == null && HuxerUICommand.IsProjectTrusted(project)
                         && Messages.showOkCancelDialog(project, "Build the standalone CLI for this checkout?",
                                 "Build HuxerUI Source CLI", "Build CLI", "Later", Messages.getQuestionIcon())
                                 == Messages.OK) {

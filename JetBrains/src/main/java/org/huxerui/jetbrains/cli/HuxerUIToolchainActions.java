@@ -3,7 +3,6 @@ package org.huxerui.jetbrains.cli;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
 import com.intellij.execution.process.CapturingProcessHandler;
-import com.intellij.ide.trustedProjects.TrustedProjects;
 import com.intellij.openapi.actionSystem.ActionGroup;
 import com.intellij.openapi.actionSystem.ActionUpdateThread;
 import com.intellij.openapi.actionSystem.AnAction;
@@ -41,7 +40,7 @@ public final class HuxerUIToolchainActions extends ActionGroup implements DumbAw
         var service = project == null ? null : HuxerUIProjectService.Get(project);
         boolean visible = service != null && service.IsProject();
         event.getPresentation().setVisible(visible);
-        event.getPresentation().setEnabled(visible && TrustedProjects.isProjectTrusted(project) && !service.HasActiveTask()
+        event.getPresentation().setEnabled(visible && HuxerUICommand.IsProjectTrusted(project) && !service.HasActiveTask()
                 && (service.IsMcppProject() || service.SdkCli() != null));
     }
 

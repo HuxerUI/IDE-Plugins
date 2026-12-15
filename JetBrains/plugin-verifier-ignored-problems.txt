@@ -1,5 +1,0 @@
-# Classes in these two packages are referenced exclusively by CLion-only code
-# registered under optional dependencies (huxerui-clion.xml / huxerui-cmake.xml)
-# and are never loaded when running inside Android Studio.
-Package 'com.jetbrains.cidr.cpp.cmake' is not found
-Package 'com.jetbrains.cidr.cpp.toolchains' is not found

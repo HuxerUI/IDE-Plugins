@@ -126,7 +126,7 @@ public final class SdkInstaller {
     }
 
     private static RequestBuilder ReleaseRequest(RequestBuilder request) {
-        return request.useProxy(true).followRedirects(true).connectTimeout(20_000)
+        return request.useProxy(true).redirectLimit(10).connectTimeout(20_000)
                 .readTimeout(30_000).userAgent("HuxerUI-JetBrains-Plugin");
     }
 

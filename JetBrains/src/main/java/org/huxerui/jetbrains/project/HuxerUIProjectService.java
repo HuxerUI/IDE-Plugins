@@ -3,7 +3,6 @@ package org.huxerui.jetbrains.project;
 import com.google.gson.JsonParser;
 import com.intellij.execution.process.CapturingProcessHandler;
 import com.intellij.ide.ActivityTracker;
-import com.intellij.ide.trustedProjects.TrustedProjects;
 import com.intellij.openapi.Disposable;
 import com.intellij.openapi.application.ApplicationManager;
 import com.intellij.openapi.components.PersistentStateComponent;
@@ -259,7 +258,7 @@ public final class HuxerUIProjectService implements Disposable, PersistentStateC
 
     boolean ShouldPromptForMsvc() {
         boolean missing = state_.windows_waiting_for_msvc
-                && HuxerUIWindowsToolchain.Required(HostPlatformId(), EnabledPlatforms());
+                && HostPlatformId().equals("windows") && EnabledPlatforms().contains("windows");
         return !msvc_prompt_shown_.getAndSet(missing) && missing;
     }
 
@@ -271,7 +270,7 @@ public final class HuxerUIProjectService implements Disposable, PersistentStateC
         Path cli = SdkCli();
         if (cli == null || (cli.equals(discovered_sdk_) && last_refresh_ != 0
                 && System.nanoTime() - last_refresh_ < TimeUnit.SECONDS.toNanos(10))
-                || !TrustedProjects.isProjectTrusted(project_)
+                || !HuxerUICommand.IsProjectTrusted(project_)
                 || !refresh_scheduled_.compareAndSet(false, true)) {
             return;
         }

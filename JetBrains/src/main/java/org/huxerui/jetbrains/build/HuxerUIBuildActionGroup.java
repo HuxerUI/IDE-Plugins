@@ -2,7 +2,6 @@ package org.huxerui.jetbrains.build;
 
 import com.intellij.icons.AllIcons;
 import com.intellij.ide.actions.RevealFileAction;
-import com.intellij.ide.trustedProjects.TrustedProjects;
 import com.intellij.openapi.actionSystem.ActionGroup;
 import com.intellij.openapi.actionSystem.ActionUpdateThread;
 import com.intellij.openapi.actionSystem.AnAction;
@@ -103,7 +102,7 @@ public final class HuxerUIBuildActionGroup extends ActionGroup implements DumbAw
         boolean mcpp = service != null && service.IsMcppProject();
         boolean visible = mcpp || service != null && service.ApplicationRoot() != null;
         event.getPresentation().setVisible(visible);
-        event.getPresentation().setEnabled(visible && TrustedProjects.isProjectTrusted(project)
+        event.getPresentation().setEnabled(visible && HuxerUICommand.IsProjectTrusted(project)
                 && (mcpp || service.SdkCli() != null) && !service.HasActiveTask());
     }
 
