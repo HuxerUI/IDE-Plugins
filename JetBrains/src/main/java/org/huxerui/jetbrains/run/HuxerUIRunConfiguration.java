@@ -14,10 +14,14 @@ import com.intellij.execution.process.ProcessListener;
 import com.intellij.execution.runners.ExecutionEnvironment;
 import com.intellij.execution.filters.TextConsoleBuilderFactory;
 import com.intellij.execution.filters.RegexpFilter;
+import com.intellij.openapi.application.ApplicationManager;
+import com.intellij.openapi.application.ModalityState;
 import com.intellij.openapi.options.SettingsEditor;
 import com.intellij.openapi.project.Project;
 import org.huxerui.jetbrains.cli.HuxerUICommand;
 import org.huxerui.jetbrains.cli.HuxerUIBuildOptions;
+import org.huxerui.jetbrains.cli.HuxerUIIosSigning;
+import org.huxerui.jetbrains.cli.HuxerUIIosSigningAction;
 import org.huxerui.jetbrains.project.HuxerUIProjectService;
 import org.jdom.Element;
 import org.jetbrains.annotations.NotNull;
@@ -36,6 +40,9 @@ public final class HuxerUIRunConfiguration extends RunConfigurationBase<RunConfi
     private String abis_ = "";
     private String optimization_ = "";
     private String lto_ = "";
+    private String team_ = "";
+    private String sign_identity_ = "";
+    private String provisioning_profile_ = "";
 
     protected HuxerUIRunConfiguration(
             Project project,
@@ -87,6 +94,24 @@ public final class HuxerUIRunConfiguration extends RunConfigurationBase<RunConfi
             @NotNull Executor executor,
             @NotNull ExecutionEnvironment environment
     ) {
+        if (platform_.equals("ios") && !"Debug".equals(executor.getId())) {
+            Project project = getProject();
+            HuxerUIProjectService service = HuxerUIProjectService.Get(project);
+            Path root = service == null ? null : service.ApplicationRoot();
+            if (service != null && root != null && service.IsPhysicalIosDevice(device_id_)) {
+                var proceed = new java.util.concurrent.atomic.AtomicBoolean(true);
+                Runnable check = () -> proceed.set(HuxerUIIosSigningAction.EnsureReadyForIosTarget(
+                        project, root, BuildOptions().IosSigning(), "run on your physical iOS device", "Save & Run"));
+                if (ApplicationManager.getApplication().isDispatchThread()) {
+                    check.run();
+                } else {
+                    ApplicationManager.getApplication().invokeAndWait(check, ModalityState.defaultModalityState());
+                }
+                if (!proceed.get()) {
+                    return null;
+                }
+            }
+        }
         return new HuxerUICommandLineState(environment, this);
     }
 
@@ -101,6 +126,9 @@ public final class HuxerUIRunConfiguration extends RunConfigurationBase<RunConfi
         abis_ = element.getAttributeValue("abis", "");
         optimization_ = element.getAttributeValue("optimization", "");
         lto_ = element.getAttributeValue("lto", "");
+        team_ = element.getAttributeValue("team", "");
+        sign_identity_ = element.getAttributeValue("signIdentity", "");
+        provisioning_profile_ = element.getAttributeValue("provisioningProfile", "");
     }
 
     @Override
@@ -123,6 +151,15 @@ public final class HuxerUIRunConfiguration extends RunConfigurationBase<RunConfi
         }
         if (!lto_.isBlank()) {
             element.setAttribute("lto", lto_);
+        }
+        if (!team_.isBlank()) {
+            element.setAttribute("team", team_);
+        }
+        if (!sign_identity_.isBlank()) {
+            element.setAttribute("signIdentity", sign_identity_);
+        }
+        if (!provisioning_profile_.isBlank()) {
+            element.setAttribute("provisioningProfile", provisioning_profile_);
         }
     }
 
@@ -167,7 +204,8 @@ public final class HuxerUIRunConfiguration extends RunConfigurationBase<RunConfi
     }
 
     HuxerUIBuildOptions BuildOptions() {
-        return new HuxerUIBuildOptions(profile_, abis_, optimization_, lto_);
+        return new HuxerUIBuildOptions(profile_, abis_, optimization_, lto_,
+                "", team_, provisioning_profile_.isBlank() ? "" : sign_identity_, provisioning_profile_, "");
     }
 
     void SetBuildOptions(HuxerUIBuildOptions options) {
@@ -175,6 +213,9 @@ public final class HuxerUIRunConfiguration extends RunConfigurationBase<RunConfi
         abis_ = options.abis();
         optimization_ = options.optimization();
         lto_ = options.lto();
+        team_ = options.team();
+        sign_identity_ = options.sign_identity();
+        provisioning_profile_ = options.provisioning_profile();
     }
 
     private static final class HuxerUICommandLineState extends com.intellij.execution.configurations.CommandLineState {
@@ -236,6 +277,13 @@ public final class HuxerUIRunConfiguration extends RunConfigurationBase<RunConfi
 
     private HuxerUIBuildOptions OptionsForDevice(HuxerUIProjectService service) {
         HuxerUIBuildOptions options = BuildOptions();
+        if (platform_.equals("ios")) {
+            HuxerUIIosSigning.Selection effective = options.IosSigning()
+                    .MergedWith(service.IosSigning())
+                    .Effective()
+                    .WithoutExportOptions();
+            return options.WithIosSigning(effective);
+        }
         if (!platform_.equals("android") || device_id_.isBlank()) {
             return options;
         }
@@ -246,8 +294,7 @@ public final class HuxerUIRunConfiguration extends RunConfigurationBase<RunConfi
 
     static HuxerUIBuildOptions MatchAndroidAbi(HuxerUIBuildOptions options, HuxerUIDevice device) {
         String abi = PreferredAndroidAbi(options, device);
-        return options.abis().isBlank()
-                ? new HuxerUIBuildOptions(options.configuration(), abi, options.optimization(), options.lto()) : options;
+        return options.abis().isBlank() ? options.WithAbis(abi) : options;
     }
 
     static String PreferredAndroidAbi(HuxerUIBuildOptions options, HuxerUIDevice device) {

@@ -6,8 +6,10 @@ import org.junit.jupiter.api.Test;
 import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 final class HuxerUIRunConfigurationTest {
     @Test
@@ -34,6 +36,21 @@ final class HuxerUIRunConfigurationTest {
                         "--lto", "off", "--device", "emulator-5554", "--watch"),
                 HuxerUIRunConfiguration.BuildRunArguments("android", "emulator-5554",
                         new HuxerUIBuildOptions("debug", "x86_64", "size", "off"), true));
+    }
+
+    @Test
+    void passesIosSigningOptionsToDeviceRunAndWatchCommands() {
+        var options = new HuxerUIBuildOptions(
+                "debug", "arm64", "", "", "",
+                "7FBWN97Q4S", "0CB923E224EB6F2BADFDBF11443CED7C35A4256C",
+                "cf1a13d7-197f-47ef-a177-cb375f90027a", "");
+        assertEquals(
+                List.of("run", "ios", "--config", "debug", "--abi", "arm64",
+                        "--team", "7FBWN97Q4S",
+                        "--sign-identity", "0CB923E224EB6F2BADFDBF11443CED7C35A4256C",
+                        "--provisioning-profile", "cf1a13d7-197f-47ef-a177-cb375f90027a",
+                        "--device", "00008110-001234567890001E", "--watch"),
+                HuxerUIRunConfiguration.BuildRunArguments("ios", "00008110-001234567890001E", options, true));
     }
 
     @Test
@@ -103,5 +120,32 @@ final class HuxerUIRunConfigurationTest {
         var second = new HuxerUIDevice("android", "two", "Pixel", "ready");
         assertEquals(first, DeviceSelectorAction.PreferredDevice(List.of(second, first), first));
         assertNull(DeviceSelectorAction.PreferredDevice(List.of(second), first));
+    }
+
+    @Test
+    void collapsesOfflineAndUnavailableMobileDevicesIntoSubmenu() {
+        var ready_iphone = new HuxerUIDevice("ios", "udid-1", "iPhone", "ready", List.of(), "physical");
+        var unauth_android = new HuxerUIDevice("android", "adb-1", "Pixel", "unauthorized");
+        var discovery_failed = new HuxerUIDevice("ios", "", "Device discovery failed", "unavailable");
+        var offline_sim = new HuxerUIDevice("ios", "sim-1", "iPhone 17 Pro — iOS 26.5", "offline", List.of(), "simulator");
+        var offline_iphone = new HuxerUIDevice("ios", "udid-3", "Offline iPhone", "offline", List.of(), "physical");
+        var unavailable_iphone = new HuxerUIDevice("ios", "udid-2", "Old iPhone", "unavailable", List.of(), "physical");
+
+        assertTrue(DeviceSelectorAction.IsInlineDevice(ready_iphone));
+        assertTrue(DeviceSelectorAction.IsInlineDevice(unauth_android));
+        assertTrue(DeviceSelectorAction.IsInlineDevice(discovery_failed));
+        assertFalse(DeviceSelectorAction.IsInlineDevice(offline_sim));
+        assertFalse(DeviceSelectorAction.IsInlineDevice(unavailable_iphone));
+
+        assertEquals("Offline Simulators (1)",
+                DeviceSelectorAction.CollapsedGroupTitle("ios", List.of(offline_sim)));
+        assertEquals("Offline Devices (2)",
+                DeviceSelectorAction.CollapsedGroupTitle("ios", List.of(offline_sim, offline_iphone)));
+        assertEquals("Unavailable Devices (1)",
+                DeviceSelectorAction.CollapsedGroupTitle("ios", List.of(unavailable_iphone)));
+        assertEquals("Offline & Unavailable (2)",
+                DeviceSelectorAction.CollapsedGroupTitle("ios", List.of(unavailable_iphone, offline_sim)));
+        assertEquals("iPhone (Device)", DeviceSelectorAction.DeviceMenuLabel(ready_iphone));
+        assertEquals("iPhone 17 Pro — iOS 26.5 (Simulator)", DeviceSelectorAction.DeviceMenuLabel(offline_sim));
     }
 }

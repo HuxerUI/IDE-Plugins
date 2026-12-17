@@ -7,7 +7,7 @@ This extension compiles to a self-contained WebAssembly module (`wasm32-wasip2`)
 ## Requirements
 
 - Zed with extension API `0.7.0` support (Zed `0.205+`)
-- [HuxerUI SDK](https://github.com/HuxerUI/HuxerUI/releases) `0.5.0+` (latest `0.7.1`, or a source checkout with a built CLI)
+- [HuxerUI SDK](https://github.com/HuxerUI/HuxerUI/releases) `0.5.0+` (latest `0.8.0`, or a source checkout with a built CLI); iOS signing discovery and `.ipa` formats require `0.8.0+` on macOS
 - HuxerUI SDK `0.6.0+` with offscreen rendering and a desktop C++ toolchain for Live Preview
 - For debugging: `lldb-dap` (ships with Xcode or LLVM), `codelldb`, or `gdb` (`--interpreter=dap`) on `PATH` (or configured via `"adapter"` in `.zed/debug.json`)
 
@@ -25,7 +25,7 @@ This extension compiles to a self-contained WebAssembly module (`wasm32-wasip2`)
 
 Because Zed extensions cannot register arbitrary Command Palette actions or native modal wizards, the extension provides three native entry points to create CMake or mcpp apps and libraries:
 
-- **Agent Panel MCP Server (`[context_servers.huxerui]`)**: Works even in an empty folder. Exposes `huxerui_create_project`, `huxerui_doctor`, `huxerui_devices`, and `huxerui_generate_zed_configs` to Zed's Agent Panel.
+- **Agent Panel MCP Server (`[context_servers.huxerui]`)**: Works even in an empty folder. Exposes `huxerui_create_project`, `huxerui_doctor`, `huxerui_devices`, `huxerui_signing`, `huxerui_set_ios_bundle_id`, and `huxerui_generate_zed_configs` (including optional iOS signing and package format options) to Zed's Agent Panel.
 - **Slash Command (`/huxerui-create`)**:
   - Run `/huxerui-create` (or `/huxerui-create wizard`) to launch a local browser creation form (`127.0.0.1` with a per-session token) with project type, build system, platforms (defaulting to all native platforms except Web for apps), AI agent skills (`.agents/skills`, enabled by default), project ID, and SDK selection.
   - Or create directly with arguments, e.g. `/huxerui-create app MyApp --build-system cmake --platforms macos,android` (pass `--no-agent` to skip `.agents/skills`) or `/huxerui-create library MyLib`.
@@ -49,7 +49,8 @@ The extension registers `[language_servers.huxerui]` for `"C++"` so it runs alon
 
 Trigger Code Actions inside any HuxerUI project C++ file (`cmd+.` / `ctrl+.`):
 
-- **HuxerUI: Generate `.zed/tasks.json` & `.zed/debug.json`**: Generates or updates workspace tasks (`build`, `run`, `run --watch`, `package`, `doctor`) and debug scenarios for every supported platform in the project, preserving unrelated user entries.
+- **HuxerUI: Generate `.zed/tasks.json` & `.zed/debug.json`**: Generates or updates workspace tasks (`build`, `run`, `run --watch`, `package`, `doctor`, plus `Package iOS (<format> IPA)` / `Package iOS (xcarchive)`, `Package iOS (Simulator)`, `Inspect iOS Signing`, and `Open iOS in Xcode` for iOS) and debug scenarios for every supported platform in the project, preserving unrelated user entries.
+- **HuxerUI: Inspect iOS Signing** & **HuxerUI: Open iOS Project in Xcode** (macOS iOS projects): Discovers local Apple Developer teams, certificates, and provisioning profiles or opens the Xcode project with configured signing options.
 - **HuxerUI: Export `compile_commands.json` for `clangd`**: Reads the latest CMake build's `compile_commands.json`, remaps HCG generated paths back to handwritten sources, and writes `compile_commands.json` to the project root for `clangd`.
 
 ### 4. Desktop, Android & iOS Simulator Debugging (DAP)
@@ -95,7 +96,7 @@ Zed extensions do not currently expose embedded Webview panels, so Live Preview 
 
 ## Configuration
 
-Configure SDK overrides in Zed's `settings.json` under `lsp.huxerui.settings`:
+Configure SDK and iOS signing overrides in Zed's `settings.json` under `lsp.huxerui.settings` (the same `ios*` keys are also supported under `context_servers.huxerui.settings`; note that `iosSignIdentity` applies only in manual signing mode alongside `iosProvisioningProfile`):
 
 ```json
 {
@@ -106,7 +107,12 @@ Configure SDK overrides in Zed's `settings.json` under `lsp.huxerui.settings`:
         "sdkVersion": "",
         "sdkPaths": [],
         "sourceCheckout": "",
-        "sourceCli": ""
+        "sourceCli": "",
+        "iosTeam": "",
+        "iosSignIdentity": "",
+        "iosProvisioningProfile": "",
+        "iosPackageFormat": "development",
+        "iosExportOptions": ""
       }
     }
   }

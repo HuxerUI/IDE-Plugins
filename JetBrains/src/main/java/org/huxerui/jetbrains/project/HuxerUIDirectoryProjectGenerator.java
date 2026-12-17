@@ -8,6 +8,7 @@ import com.intellij.ide.util.projectWizard.AbstractNewProjectStep;
 import com.intellij.ide.util.projectWizard.CustomStepProjectGenerator;
 import com.intellij.ide.util.projectWizard.ProjectSettingsStepBase;
 import com.intellij.ide.util.projectWizard.SettingsStep;
+import com.intellij.openapi.application.ApplicationManager;
 import com.intellij.openapi.diagnostic.Logger;
 import com.intellij.openapi.module.Module;
 import com.intellij.openapi.progress.ProcessCanceledException;
@@ -153,7 +154,9 @@ public abstract class HuxerUIDirectoryProjectGenerator
             @Override
             public boolean checkValid() {
                 if (myLocationField != null) {
-                    peer.sdk_.Discover(getProjectLocation());
+                    String location = getProjectLocation();
+                    peer.sdk_.Discover(location);
+                    peer.UpdateDefaultProjectIdFromLocation(location);
                 }
                 return super.checkValid();
             }
@@ -222,6 +225,9 @@ public abstract class HuxerUIDirectoryProjectGenerator
             HuxerUIProjectGenerator.CreateWithCli(destination, sdk.home(), sdk.cli(), application_,
                     settings.build_system(), settings.project_id(), settings.platforms(), settings.template(),
                     settings.include_agent_skills(), indicator);
+            if ("cmake".equals(settings.build_system()) && ApplicationManager.getApplication() != null) {
+                org.huxerui.jetbrains.settings.HuxerUISettings.getInstance().RememberProjectId(settings.project_id());
+            }
             var service = HuxerUIProjectService.Get(project);
             service.InvalidateModel();
             service.SetSdkOverride(sdk.home().toString());
@@ -438,16 +444,25 @@ public abstract class HuxerUIDirectoryProjectGenerator
         final HuxerUIProjectSdkSelector sdk_ = new HuxerUIProjectSdkSelector(this::SettingsChanged);
         private final List<SettingsListener> listeners_ = new ArrayList<>();
         private Runnable check_valid_ = () -> {};
+        private boolean id_manually_edited_;
+        private boolean updating_id_;
 
         Peer(boolean application) {
             application_ = application;
             platform_label_.setText(application ? "Target platforms:" : "Native code:");
             application_id_.setName("huxerui.application_id");
-            application_id_.getEmptyText().setText("Optional, for example com.example.myapp");
+            String saved_prefix = ApplicationManager.getApplication() != null
+                    ? org.huxerui.jetbrains.settings.HuxerUISettings.getInstance().ProjectIdPrefix() : "";
+            String example_id = saved_prefix.isEmpty() ? "com.example.myapp" : saved_prefix + ".myapp";
+            application_id_.getEmptyText().setText("Optional, for example " + example_id);
             application_id_.setToolTipText("Reverse-domain Android package and Apple bundle identifier");
             application_id_.getDocument().addDocumentListener(new DocumentAdapter() {
                 @Override
                 protected void textChanged(@NotNull DocumentEvent event) {
+                    if (updating_id_) {
+                        return;
+                    }
+                    id_manually_edited_ = !application_id_.getText().trim().isEmpty();
                     SettingsChanged();
                 }
             });
@@ -519,6 +534,34 @@ public abstract class HuxerUIDirectoryProjectGenerator
         @Override
         public void addSettingsListener(@NotNull SettingsListener listener) {
             listeners_.add(listener);
+        }
+
+        void UpdateDefaultProjectIdFromLocation(String location) {
+            if (updating_id_ || id_manually_edited_ || ApplicationManager.getApplication() == null) {
+                return;
+            }
+            String prefix = org.huxerui.jetbrains.settings.HuxerUISettings.getInstance().ProjectIdPrefix();
+            if (prefix.isEmpty() || location == null || location.isBlank()) {
+                return;
+            }
+            try {
+                Path file_name = Path.of(location).getFileName();
+                if (file_name == null) {
+                    return;
+                }
+                String suggested = org.huxerui.jetbrains.settings.HuxerUISettings.DefaultProjectId(
+                        prefix, file_name.toString());
+                if (!suggested.isEmpty() && !suggested.equals(application_id_.getText())) {
+                    updating_id_ = true;
+                    try {
+                        application_id_.setText(suggested);
+                    } finally {
+                        updating_id_ = false;
+                    }
+                }
+            } catch (InvalidPathException ignored) {
+                // Ignore incomplete path while typing
+            }
         }
 
         private void BuildComponent() {

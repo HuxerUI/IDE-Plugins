@@ -27,6 +27,7 @@ import java.util.regex.Pattern;
 public final class HuxerUISettings implements PersistentStateComponent<HuxerUISettings.StateData> {
     public static final class StateData {
         public String sdk_home = "";
+        public String project_id_prefix = "";
     }
 
     private StateData state_ = new StateData();
@@ -47,6 +48,39 @@ public final class HuxerUISettings implements PersistentStateComponent<HuxerUISe
 
     public String GetSdkHome() {
         return state_.sdk_home;
+    }
+
+    public String ProjectIdPrefix() {
+        return state_.project_id_prefix == null ? "" : state_.project_id_prefix;
+    }
+
+    public void RememberProjectId(@Nullable String full_id) {
+        if (full_id == null) {
+            return;
+        }
+        String trimmed = full_id.trim();
+        int dot = trimmed.lastIndexOf('.');
+        if (dot <= 0) {
+            return;
+        }
+        String prefix = trimmed.substring(0, dot);
+        String lower = prefix.toLowerCase(java.util.Locale.ROOT);
+        if (lower.equals("com.example") || lower.startsWith("com.example.")
+                || lower.equals("org.example") || lower.startsWith("org.example.")) {
+            return;
+        }
+        state_.project_id_prefix = prefix;
+    }
+
+    public static String DefaultProjectId(@Nullable String prefix, String project_name) {
+        if (prefix == null || prefix.isBlank()) {
+            return "";
+        }
+        String clean = project_name == null ? "" : project_name.toLowerCase(java.util.Locale.ROOT).replaceAll("[^a-z0-9]", "");
+        if (clean.isEmpty() || !Character.isLetter(clean.charAt(0))) {
+            return "";
+        }
+        return prefix.strip() + "." + clean;
     }
 
     public void SetSdkHome(String sdk_home) {

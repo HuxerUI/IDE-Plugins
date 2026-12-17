@@ -68,6 +68,7 @@ button:disabled, fieldset:disabled { opacity: .55; cursor: default; }
 .actions { margin-top: 14px; }
 .actions + .inline { margin-top: 8px; gap: 6px; }
 details { margin-top: 12px; padding: 8px 0 0; border-top: 1px solid var(--vscode-sideBarSectionHeader-border, var(--vscode-editorWidget-border, transparent)); }
+details.nested { margin-top: 8px; padding: 6px 0 0; border-top: 0; }
 summary { cursor: pointer; }
 .links { margin-top: 8px; }
 .links button { text-align: left; }
@@ -75,12 +76,40 @@ summary { cursor: pointer; }
 .muted { color: var(--vscode-descriptionForeground); margin: 5px 0 0; font-size: 11px; }
 .feedback, .notice { margin: 8px 0 0; overflow-wrap: break-word; }
 .feedback { white-space: pre-line; }
-.feedback.error { color: var(--vscode-errorForeground); }
+.feedback.error, .muted.error { color: var(--vscode-errorForeground); }
 .notice { margin-bottom: 10px; }
 
 #pin { min-width: 52px; }
 #pin[aria-pressed="true"] { background: var(--vscode-toolbar-activeBackground); }
-#device-help { white-space: pre-line; overflow-wrap: anywhere; }
+#device-help, #ios-signing-help { white-space: pre-line; overflow-wrap: anywhere; }
+.compact-details { margin-top: 4px; padding: 0; border-top: 0; }
+.compact-details summary { font-size: 11px; color: var(--vscode-descriptionForeground); }
+.device-list {
+  list-style: none;
+  margin: 4px 0 0;
+  padding: 4px 6px;
+  max-height: 140px;
+  overflow-y: auto;
+  border: 1px solid var(--vscode-sideBarSectionHeader-border, var(--vscode-editorWidget-border, transparent));
+  border-radius: 3px;
+  font-size: 11px;
+  color: var(--vscode-descriptionForeground);
+}
+.device-list li {
+  display: flex;
+  justify-content: space-between;
+  gap: 6px;
+  padding: 2px 0;
+}
+.device-list .device-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.device-list .device-state {
+  flex-shrink: 0;
+  opacity: .8;
+}
 #project-status:empty { display: none; }
 .actions { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 .actions button { overflow-wrap: anywhere; }

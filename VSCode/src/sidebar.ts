@@ -4,10 +4,18 @@ import * as vscode from 'vscode';
 import { selectableAbis } from './abi';
 import { defaultAppPlatforms, ExistingProjectDirectory, generateProject, ProjectInput, projectDestination } from './create';
 import { debugTargets } from './debug';
-import { deviceHelp, isMobile, readyDevices } from './devices';
+import { deviceHelp, isMobile, readyDevices, UnavailableDevice } from './devices';
 import { canBuild, hostTarget, isTarget, Project, projectId, ProjectStore, targets } from './projects';
 import { preferences, readPreferences } from './preferences';
 import { Sdk, SdkChoice, SdkSelection, staleSourceCli } from './sdk';
+import {
+  discoverIosSigning,
+  extractProjectIdPrefix,
+  readBaseBundleId,
+  readLocalBundleId,
+  suggestUniqueBundleId,
+  writeLocalBundleId,
+} from './signing';
 import { actions, canRun, HuxerTasks } from './tasks';
 
 const viewId = 'huxerui.projects';
@@ -53,6 +61,15 @@ class Sidebar implements vscode.WebviewViewProvider {
       const key = project.root.toString();
       void this.post({ type: 'sessions', project: projectId(project), stops: this.stops(key), status: this.status.get(key) });
     }
+  }
+
+  syncIosSigning(project: Project): void {
+    const key = projectId(project);
+    void this.post({
+      type: 'syncSigning',
+      project: key,
+      settings: readPreferences(this.context.globalState, project),
+    });
   }
 
   async resolveWebviewView(view: vscode.WebviewView): Promise<void> {
@@ -116,6 +133,7 @@ class Sidebar implements vscode.WebviewViewProvider {
       })),
       platforms: targets,
       defaultAppPlatforms,
+      projectIdPrefix: this.context.globalState.get<string>('huxerui.projectIdPrefix', ''),
       parent: this.parent?.fsPath,
       trusted: vscode.workspace.isTrusted,
     });
@@ -127,7 +145,7 @@ class Sidebar implements vscode.WebviewViewProvider {
       return;
     }
     if (!vscode.workspace.isTrusted) {
-      if (message.type !== 'sdkList' && message.type !== 'devices') {
+      if (message.type !== 'sdkList' && message.type !== 'devices' && message.type !== 'signing') {
         throw new Error('Trust this workspace before running a HuxerUI command.');
       }
       return;
@@ -181,7 +199,7 @@ class Sidebar implements vscode.WebviewViewProvider {
       if (isMobile(target)) {
         try {
           const sdk = await this.tasks.selectSdk(project, false);
-          const unavailable: string[] = [];
+          const unavailable: UnavailableDevice[] = [];
           const devices = sdk ? await readyDevices(sdk, project, target, unavailable) : [];
           await this.post({ type: 'devices', project: key, target, devices, unavailable, request: message.request,
             help: sdk ? deviceHelp(target) : 'Select a current HuxerUI CLI to list devices.' });
@@ -189,6 +207,36 @@ class Sidebar implements vscode.WebviewViewProvider {
           await this.post({ type: 'devices', project: key, target, devices: [], request: message.request,
             help: 'Device discovery is unavailable. Use Set Up Toolchain to check the environment.' });
         }
+      }
+    } else if (message.type === 'signing') {
+      await this.sendSigning(project, key, message.request);
+    } else if (message.type === 'setIosBundleId') {
+      const appRoot = (project.preview ?? project.root).fsPath;
+      const value = typeof message.value === 'string' ? message.value.trim() : '';
+      const base = await readBaseBundleId(appRoot);
+      await writeLocalBundleId(appRoot, value && value !== base ? value : '');
+      await this.sendSigning(project, key, undefined, true);
+      await this.post({
+        type: 'projectStatus', project: key, target: 'ios',
+        message: value && value !== base
+          ? 'Saved local Bundle ID to platform/ios/Config/Local.xcconfig.'
+          : 'Reset Bundle ID to Base.xcconfig default.',
+      });
+    } else if (message.type === 'browseExportOptions') {
+      const [file] = await vscode.window.showOpenDialog({
+        canSelectFiles: true, canSelectFolders: false, openLabel: 'Choose ExportOptions.plist',
+        defaultUri: project.preview ?? project.root,
+        filters: { 'Property List': ['plist'] },
+      }) ?? [];
+      if (file) {
+        const next = preferences(
+          { ...readPreferences(this.context.globalState, project), iosExportOptions: file.fsPath },
+          project,
+          readPreferences(this.context.globalState, project),
+        );
+        await this.context.globalState.update('sidebar.options:' + key, next);
+        this.store.optionsChanged();
+        await this.post({ type: 'exportOptions', project: key, value: file.fsPath });
       }
     } else if (message.type === 'action') {
       const action = String(message.action);
@@ -201,6 +249,39 @@ class Sidebar implements vscode.WebviewViewProvider {
         this.starting.delete(key);
         await this.post({ type: 'idle', project: key });
       }
+    }
+  }
+
+  private async sendSigning(project: Project, key: string, requestId: unknown, force = false): Promise<void> {
+    const appRoot = (project.preview ?? project.root).fsPath;
+    const [localBundleId, baseBundleId] = await Promise.all([
+      readLocalBundleId(appRoot),
+      readBaseBundleId(appRoot),
+    ]);
+    const savedTeam = readPreferences(this.context.globalState, project).iosTeam;
+    const probe = suggestUniqueBundleId('com.example.x', undefined);
+    const suggestUserPrefix = probe !== 'com.local.x' ? probe.slice(0, -2) : '';
+    try {
+      const sdk = await this.tasks.selectSdk(project, false);
+      const catalog = sdk ? await discoverIosSigning(sdk, project) : { teams: [], certificates: [], profiles: [] };
+      const effectiveBundleId = localBundleId ?? catalog.bundleIdentifier ?? baseBundleId;
+      await this.post({
+        type: 'signing', project: key, catalog, request: requestId, force,
+        localBundleId: localBundleId ?? '',
+        baseBundleId: baseBundleId ?? '',
+        suggestedBundleId: suggestUniqueBundleId(effectiveBundleId, savedTeam),
+        suggestUserPrefix,
+        help: sdk ? '' : 'Select a HuxerUI SDK to discover iOS signing teams, certificates, and profiles.',
+      });
+    } catch (error) {
+      await this.post({
+        type: 'signing', project: key, catalog: { teams: [], certificates: [], profiles: [] }, request: requestId, force,
+        localBundleId: localBundleId ?? '',
+        baseBundleId: baseBundleId ?? '',
+        suggestedBundleId: suggestUniqueBundleId(localBundleId ?? baseBundleId, savedTeam),
+        suggestUserPrefix,
+        help: error instanceof Error ? error.message : String(error),
+      });
     }
   }
 
@@ -248,10 +329,11 @@ class Sidebar implements vscode.WebviewViewProvider {
     if (!this.parent || typeof message.name !== 'string') {
       throw new Error('Enter a name and choose a parent folder.');
     }
+    const savedPrefix = this.context.globalState.get<string>('huxerui.projectIdPrefix') || 'com.example';
     const input: ProjectInput = {
       name: message.name.trim(),
       projectId: (typeof message.projectId === 'string' && message.projectId.trim()) ||
-        'com.example.' + message.name.toLowerCase().replace(/[^a-z0-9]/g, ''),
+        savedPrefix + '.' + message.name.toLowerCase().replace(/[^a-z0-9]/g, ''),
       parent: this.parent,
       kind: message.kind === 'library' ? 'library' : 'app',
       buildSystem: message.buildSystem === 'mcpp' ? 'mcpp' : 'cmake',
@@ -273,10 +355,17 @@ class Sidebar implements vscode.WebviewViewProvider {
       throw new Error('Select an SDK for the new project.');
     }
     await generateProject(input, root, sdk, this.sdks, this.tasks);
+    if (input.buildSystem === 'cmake') {
+      const prefix = extractProjectIdPrefix(input.projectId);
+      if (prefix) {
+        await this.context.globalState.update('huxerui.projectIdPrefix', prefix);
+      }
+    }
+    const updatedPrefix = this.context.globalState.get<string>('huxerui.projectIdPrefix') ?? '';
     const count = vscode.workspace.workspaceFolders?.length ?? 0;
     const choice = await vscode.window.showInformationMessage('Created ' + input.name, 'Open Folder',
       ...(count ? ['Add to Workspace'] : []));
-    await this.post({ type: 'created' });
+    await this.post({ type: 'created', projectIdPrefix: updatedPrefix });
     if (!choice) return;
     await this.store.pin();
     await this.context.globalState.update('huxerui.openSource:' + root.toString(), true);

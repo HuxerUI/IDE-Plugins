@@ -4,7 +4,7 @@ plugins {
 }
 
 group = "org.huxerui"
-version = "0.3.0"
+version = "0.4.0"
 
 val clionPath = providers.gradleProperty("clionPath")
 val androidStudioPath = providers.gradleProperty("androidStudioPath")
@@ -64,13 +64,12 @@ intellijPlatform {
             <p><a href="https://github.com/HuxerUI/HuxerUI">HuxerUI documentation and SDK releases</a></p>
         """.trimIndent()
         changeNotes = """
-            <p>HuxerUI 0.3.0</p>
+            <p>HuxerUI 0.4.0</p>
             <ul>
-                <li>Add Android Studio Meerkat (2024.3.1+) support alongside CLion 2024.3+.</li>
-                <li>Add New HuxerUI Project... wizard on the Android Studio Welcome Screen, File &gt; New, and Tools &gt; HuxerUI menus.</li>
-                <li>Add optional Include AI agent skills (.agents/skills) toggle (enabled by default) in project creation wizards.</li>
-                <li>Automatically prepare the HuxerUI library graph, link platform/android as a Gradle project, and reconcile empty Android run configurations.</li>
-                <li>Support opening HuxerUI projects from either the project root or platform/android directly.</li>
+                <li>Discover local Apple Developer teams, code-signing certificates, and provisioning profiles via <code>huxerui signing ios --json</code>, separating Automatic (Team) and Manual (Provisioning Profile + Certificate) signing.</li>
+                <li>Add <strong>iOS Code Signing...</strong> configuration dialog (in Tools &gt; HuxerUI, Run Target, and Build &gt; iOS), <strong>Open in Xcode</strong> support, and inline local Bundle ID overrides written to gitignored <code>platform/ios/Config/Local.xcconfig</code> with <code>com.example.*</code> collision warnings and pre-flight prompts before physical-device runs or <code>.ipa</code> packaging.</li>
+                <li>Support iOS and Linux package formats (<code>development</code>, <code>ad-hoc</code>, <code>app-store</code>, <code>enterprise</code>, <code>xcarchive</code>, <code>simulator</code>, <code>appimage</code>, <code>deb</code>, <code>rpm</code>) and custom <code>ExportOptions.plist</code> in Build/Package with Options.</li>
+                <li>Add separate <strong>Package Release (IPA)</strong> and <strong>Package Simulator (.app)</strong> actions for iOS, label iOS targets as <code>(Device)</code> / <code>(Simulator)</code>, collapse offline/unavailable mobile devices into a submenu, and remember the user's reverse-domain Project ID prefix in New Project wizards.</li>
             </ul>
         """.trimIndent()
         ideaVersion {

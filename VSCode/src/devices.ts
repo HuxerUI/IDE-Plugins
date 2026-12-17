@@ -2,41 +2,38 @@ import { execFile } from 'node:child_process';
 import * as path from 'node:path';
 import { promisify } from 'node:util';
 import { targetAbis } from './abi';
+import {
+  Device,
+  deviceHelp,
+  formatUnavailableDetail,
+  isMobile,
+  MobileTarget,
+  parseDeviceOutput,
+  UnavailableDevice,
+} from './deviceFormat';
 import { Project } from './projects';
 import { Sdk, sdkCommand, sdkEnvironment } from './sdk';
 
 const execFileAsync = promisify(execFile);
 
-export type MobileTarget = 'android' | 'ios';
+export { Device, deviceHelp, formatUnavailableDetail, isMobile, MobileTarget, parseDeviceOutput, UnavailableDevice };
 
-export interface Device {
-  id: string;
-  label: string;
-  abis?: string[];
-  kind?: 'physical' | 'simulator';
-}
-
-export function isMobile(target: unknown): target is MobileTarget {
-  return target === 'android' || target === 'ios';
-}
-
-export async function readyDevices(sdk: Sdk, project: Project, target: MobileTarget, unavailable: string[] = []): Promise<Device[]> {
+export async function readyDevices(
+  sdk: Sdk,
+  project: Project,
+  target: MobileTarget,
+  unavailable: UnavailableDevice[] = [],
+): Promise<Device[]> {
   const output = await sdkCommand(sdk, ['devices', target], project.root.fsPath);
-  const ready: Device[] = [];
-  for (const line of output.split(/\r?\n/)) {
-    const match = /^\s*\[ready\]\s+(\S+)(?:\s+\((.+)\))?\s*$/.exec(line);
-    if (match) {
-      ready.push({ id: match[1], label: match[2] ?? match[1] });
-    } else if (/^\s*\[[^\]]+\]\s+\S/.test(line)) {
-      unavailable.push(line.trim());
-    }
-  }
+  const parsed = parseDeviceOutput(output);
+  const ready = parsed.ready;
+  unavailable.push(...parsed.unavailable);
   if (!ready.length) {
     return ready;
   }
   if (target === 'ios') {
     const simulators = await execFileAsync('xcrun', ['simctl', 'list', 'devices', '--json'], {
-      cwd: project.root.fsPath, env: sdkEnvironment(sdk), timeout: 5_000,
+      cwd: project.root.fsPath, env: sdkEnvironment(sdk), timeout: 10_000, maxBuffer: 8 * 1024 * 1024,
     }).then(result => {
       const output = JSON.parse(result.stdout) as { devices: Record<string, { udid: string }[]> };
       return new Set(Object.values(output.devices).flat().map(device => device.udid.toLowerCase()));
@@ -82,10 +79,4 @@ export function androidDeviceAbis(device: Device, selected?: string[], required 
     throw new Error('No compatible Android ABI for ' + device.label + ' (device: ' + device.abis.join(', ') + ').');
   }
   return selected ?? [compatible];
-}
-
-export function deviceHelp(target: MobileTarget): string {
-  return target === 'android'
-    ? 'Start an emulator or connect and authorize an ADB device.'
-    : 'Start an Xcode simulator or connect and pair an iOS device.';
 }

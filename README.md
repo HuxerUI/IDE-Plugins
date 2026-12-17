@@ -8,7 +8,7 @@ Create, run, debug and preview [HuxerUI](https://github.com/HuxerUI/HuxerUI) app
 | CLion 2024.3+ & Android Studio 2024.3.1+ (Meerkat) | Search for **HuxerUI** in **Settings → Plugins → Marketplace** | [JetBrains (CLion / Android Studio)](JetBrains/README.md) |
 | Zed 0.205+ | **zed: install dev extension** (or Zed Extensions once published) | [Zed](Zed/README.md) |
 
-Use SDK `0.5.0+` (latest `0.7.1`) for project creation and CMake workflows. For View previews in all IDEs, use an SDK with offscreen rendering (`0.6.0+`) and a desktop C++ toolchain.
+Use SDK `0.5.0+` (latest `0.8.0`) for project creation and CMake workflows. For View previews in all IDEs, use an SDK with offscreen rendering (`0.6.0+`) and a desktop C++ toolchain. iOS code-signing discovery and `.ipa` packaging formats require SDK `0.8.0+` on macOS.
 
 ## Feature comparison
 
@@ -20,7 +20,8 @@ Use SDK `0.5.0+` (latest `0.7.1`) for project creation and CMake workflows. For 
 | Check the toolchain and apply setup steps | Diagnose Environment | Toolchain | Generated `doctor` task |
 | Select a target or device | HuxerUI sidebar | Run toolbar | `.zed/tasks.json` and `.zed/debug.json` |
 | Build and run CMake apps | Desktop, Web, Android and iOS | Desktop, Web, Android and iOS | Desktop, Web, Android and iOS (tasks) |
-| Watch, package and locate CMake build outputs | Yes | Yes | Generated tasks |
+| Watch, package and locate CMake build outputs | Yes (Linux & iOS formats, `ExportOptions.plist`) | Yes (Linux & iOS formats, `ExportOptions.plist`) | Generated tasks (iOS IPA / `xcarchive` / `ExportOptions.plist` & Simulator) |
+| iOS code signing, local Bundle ID & Open in Xcode | HuxerUI sidebar (`Local.xcconfig`, pre-flight prompts), tasks & command | `iOS Code Signing...` (`Local.xcconfig`, pre-flight prompts), Run/Build dialogs & `Open in Xcode` | MCP `huxerui_signing` / `huxerui_set_ios_bundle_id`, LSP Code Actions, tasks & `settings.json` |
 | mcpp workflows | Desktop build and run, plus platform commands with a compatible CLI and project | Direct build and run | Generated tasks |
 | Debug desktop CMake apps | Microsoft C/C++ or CodeLLDB | CLion debugger (CLI run in Android Studio) | `huxerui` DAP (`lldb-dap` / `codelldb` / `gdb`) |
 | Debug Android and iOS Simulator apps | CodeLLDB | Bundled LLDB in CLion; native Gradle/NDK debugger in Android Studio | `huxerui` DAP (`lldb-dap` / `codelldb`) |

@@ -1,6 +1,6 @@
 # HuxerUI for Visual Studio Code
 
-Create, build, run, debug, and live-preview [HuxerUI](https://github.com/HuxerUI/HuxerUI) projects in Visual Studio Code. Works with HuxerUI SDK `0.5.0+` (latest `0.7.1`); Live Preview requires SDK `0.6.0+` with offscreen rendering.
+Create, build, run, debug, and live-preview [HuxerUI](https://github.com/HuxerUI/HuxerUI) projects in Visual Studio Code. Works with HuxerUI SDK `0.5.0+` (latest `0.8.0`); Live Preview requires SDK `0.6.0+` with offscreen rendering, and iOS signing discovery / `.ipa` packaging requires SDK `0.8.0+` on macOS.
 
 ## Create or open a project
 
@@ -21,7 +21,7 @@ The extension uses the toolchain on the workspace host. In a remote window, conf
 
 **Diagnose Environment** shows the selected target's checks and any suggested setup steps. The sidebar reports progress, completion time and errors. **Stop** lets you choose between an active task, debug session and preview. Close detached apps through their own UI.
 
-**Package** defaults to Release. Windows CMake projects need Release for redistributable VC++ libraries. Linux offers AppImage, Deb and RPM. After packaging, choose **Open Artifacts** to reveal the platform output.
+**Package** defaults to Release. Windows CMake projects need Release for redistributable VC++ libraries. Linux offers AppImage, Deb and RPM. On macOS, iOS offers Development, Ad Hoc, App Store and Enterprise `.ipa` exports (with optional custom `ExportOptions.plist`), `.xcarchive`, and unsigned Simulator `.app` bundles. When **iOS** is selected in the sidebar, the **iOS signing** section exposes **Bundle ID (Local.xcconfig)** (with `com.example.*` collision warnings, one-click **Suggest**, and **Reset**), **Signing team** (Automatic signing), and **Manual signing (profile & certificate)** discovered via `huxerui signing ios --json` for physical device builds, runs, Watch, packaging and **HuxerUI: Open iOS Project in Xcode**. Running on a physical iOS device or packaging an `.ipa` also prompts for a Team or unique Bundle ID beforehand when needed. After packaging, choose **Open Artifacts** to reveal the platform output.
 
 For mcpp apps with platform shells, a compatible HuxerUI CLI dispatches platform build, run, watch and package commands with `--build-system mcpp`. The dependency in `mcpp.toml` selects HuxerUI. Older projects retain direct desktop `mcpp build` and `mcpp run` support. Install mcpp separately. Native preview and debugger launch require CMake.
 

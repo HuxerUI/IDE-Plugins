@@ -10,9 +10,18 @@ import {
   resourceReferenceAt,
 } from './cpp';
 import { PreviewManager } from '../preview/preview';
-import { discoverProjects, findOwnerProject, Project } from '../core/projects';
+import { discoverProjects, findOwnerProject, hostTarget, Project } from '../core/projects';
 import { Resource, ResourceIndex, ResourceKind } from './resources';
-import { resolveSdk, SdkSettings } from '../core/sdk';
+import {
+  discoverIosSigning,
+  formatIosSigningSummary,
+  iosSigningArgs,
+  isIosPackageFormat,
+  readEffectiveBundleId,
+  resolveSdk,
+  sdkCommand,
+  SdkSettings,
+} from '../core/sdk';
 import { exportCompileCommands, writeZedWorkspaceConfigs } from './tasks';
 import {
   ContentLengthReader,
@@ -43,6 +52,8 @@ const COMMAND_STOP_PREVIEW = 'huxerui.stopPreview';
 const COMMAND_GENERATE_ZED_CONFIGS = 'huxerui.generateZedConfigs';
 const COMMAND_EXPORT_COMPILE_COMMANDS = 'huxerui.exportCompileCommands';
 const COMMAND_CREATE_PROJECT_WIZARD = 'huxerui.createProjectWizard';
+const COMMAND_INSPECT_IOS_SIGNING = 'huxerui.inspectIosSigning';
+const COMMAND_OPEN_IOS_XCODE = 'huxerui.openIosXcode';
 
 function matchResources(items: Resource[], namespace: string | undefined, kind: ResourceKind, identifier: string): Resource[] {
   return items.filter(item =>
@@ -120,14 +131,29 @@ export class HuxerLspServer {
     if (!raw || typeof raw !== 'object') return;
     const obj = raw as Record<string, unknown>;
     const candidate = (obj.huxerui && typeof obj.huxerui === 'object' ? obj.huxerui : obj) as Record<string, unknown>;
-    const next: SdkSettings = { ...this.settings };
-    if (typeof candidate.sdk === 'string') next.sdk = candidate.sdk;
-    if (typeof candidate.sdkVersion === 'string') next.sdkVersion = candidate.sdkVersion;
+    const next: SdkSettings = {};
+    if (typeof candidate.sdk === 'string' && candidate.sdk.trim()) next.sdk = candidate.sdk;
+    if (typeof candidate.sdkVersion === 'string' && candidate.sdkVersion.trim()) next.sdkVersion = candidate.sdkVersion;
     if (Array.isArray(candidate.sdkPaths)) {
       next.sdkPaths = candidate.sdkPaths.filter((item): item is string => typeof item === 'string');
     }
-    if (typeof candidate.sourceCheckout === 'string') next.sourceCheckout = candidate.sourceCheckout;
-    if (typeof candidate.sourceCli === 'string') next.sourceCli = candidate.sourceCli;
+    if (typeof candidate.sourceCheckout === 'string' && candidate.sourceCheckout.trim()) {
+      next.sourceCheckout = candidate.sourceCheckout;
+    }
+    if (typeof candidate.sourceCli === 'string' && candidate.sourceCli.trim()) next.sourceCli = candidate.sourceCli;
+    if (typeof candidate.iosTeam === 'string' && candidate.iosTeam.trim()) next.iosTeam = candidate.iosTeam;
+    if (typeof candidate.iosSignIdentity === 'string' && candidate.iosSignIdentity.trim()) {
+      next.iosSignIdentity = candidate.iosSignIdentity;
+    }
+    if (typeof candidate.iosProvisioningProfile === 'string' && candidate.iosProvisioningProfile.trim()) {
+      next.iosProvisioningProfile = candidate.iosProvisioningProfile;
+    }
+    if (isIosPackageFormat(candidate.iosPackageFormat)) {
+      next.iosPackageFormat = candidate.iosPackageFormat;
+    }
+    if (typeof candidate.iosExportOptions === 'string' && candidate.iosExportOptions.trim()) {
+      next.iosExportOptions = candidate.iosExportOptions;
+    }
     this.settings = next;
   }
 
@@ -168,6 +194,8 @@ export class HuxerLspServer {
                 COMMAND_GENERATE_ZED_CONFIGS,
                 COMMAND_EXPORT_COMPILE_COMMANDS,
                 COMMAND_CREATE_PROJECT_WIZARD,
+                COMMAND_INSPECT_IOS_SIGNING,
+                COMMAND_OPEN_IOS_XCODE,
               ],
             },
           },
@@ -461,6 +489,29 @@ export class HuxerLspServer {
       });
     }
 
+    if (hostTarget === 'macos' && project.platforms.includes('ios')) {
+      actions.push(
+        {
+          title: 'HuxerUI: Inspect iOS Signing (Teams, Certificates & Profiles)',
+          kind: 'source',
+          command: {
+            title: 'Inspect iOS Signing',
+            command: COMMAND_INSPECT_IOS_SIGNING,
+            arguments: [project.root],
+          },
+        },
+        {
+          title: 'HuxerUI: Open iOS Project in Xcode',
+          kind: 'source',
+          command: {
+            title: 'Open iOS Project in Xcode',
+            command: COMMAND_OPEN_IOS_XCODE,
+            arguments: [project.root],
+          },
+        },
+      );
+    }
+
     actions.push({
       title: 'HuxerUI: Create New Project (Browser Wizard)',
       kind: 'source',
@@ -511,9 +562,50 @@ export class HuxerLspServer {
       if (!workspaceRoot) throw new Error('No workspace root available.');
       const projects = this.projects.filter(p => path.resolve(p.workspaceRoot) === path.resolve(workspaceRoot));
       const sdk = projects[0] ? await resolveSdk(projects[0].root, this.settings) : undefined;
-      const result = await writeZedWorkspaceConfigs(workspaceRoot, projects.length ? projects : this.projects, sdk);
+      const result = await writeZedWorkspaceConfigs(
+        workspaceRoot,
+        projects.length ? projects : this.projects,
+        sdk,
+        this.settings,
+      );
       this.showMessage(`Generated ${result.taskCount} tasks and ${result.debugCount} debug scenarios in .zed/.`);
       return result;
+    }
+
+    if (command === COMMAND_INSPECT_IOS_SIGNING) {
+      const targetRoot = typeof args[0] === 'string' ? args[0] : undefined;
+      const project = (targetRoot ? this.projects.find(p => path.resolve(p.root) === path.resolve(targetRoot)) : undefined) ??
+        this.projects.find(p => p.platforms.includes('ios'));
+      const cwd = project ? (project.preview ?? project.root) : (this.workspaceRoots[0] ?? process.cwd());
+      const sdk = await resolveSdk(project?.root ?? cwd, this.settings);
+      if (!sdk) throw new Error('Could not find a HuxerUI SDK.');
+      const catalog = await discoverIosSigning(sdk, cwd);
+      const effectiveBundleId = (await readEffectiveBundleId(cwd)) ?? catalog.bundleIdentifier;
+      const enriched = effectiveBundleId ? { ...catalog, bundleIdentifier: effectiveBundleId } : catalog;
+      const summary = formatIosSigningSummary(enriched);
+      this.logMessage(`iOS signing catalog:\n${JSON.stringify(enriched, null, 2)}`);
+      this.showMessage(summary);
+      return enriched;
+    }
+
+    if (command === COMMAND_OPEN_IOS_XCODE) {
+      const targetRoot = typeof args[0] === 'string' ? args[0] : undefined;
+      const project = (targetRoot ? this.projects.find(p => path.resolve(p.root) === path.resolve(targetRoot)) : undefined) ??
+        this.projects.find(p => p.platforms.includes('ios'));
+      if (!project || !project.platforms.includes('ios')) {
+        throw new Error('No HuxerUI iOS project found.');
+      }
+      const sdk = await resolveSdk(project.root, this.settings);
+      if (!sdk) throw new Error('Could not find a HuxerUI SDK.');
+      const openArgs = [
+        'open',
+        'ios',
+        ...(project.buildSystem === 'cmake' ? ['--sdk', sdk.root] : ['--build-system', 'mcpp']),
+        ...iosSigningArgs(this.settings, { forPackage: false }),
+      ];
+      await sdkCommand(sdk, openArgs, project.preview ?? project.root, 30_000);
+      this.showMessage('Opened iOS project in Xcode.');
+      return { opened: true };
     }
 
     if (command === COMMAND_EXPORT_COMPILE_COMMANDS) {

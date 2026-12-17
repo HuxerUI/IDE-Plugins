@@ -9,6 +9,7 @@ import { canBuild, hostTarget, inspectProjects, isTarget, Project, ProjectStore,
 import { windowsPackageEnvironment } from './sourceSdk';
 import { defaults, isOptimization, isLto } from './preferences';
 import { Sdk, sdkCommand, sdkEnvironment, SdkSelection } from './sdk';
+import { IosSigningOptions, iosSigningArguments, isPackageFormat, PackageFormat } from './signing';
 
 export const actions = ['doctor', 'build', 'run', 'watch', 'package'] as const;
 export type Action = typeof actions[number];
@@ -24,7 +25,7 @@ const labels: Record<Action, string> = {
   package: 'Package',
 };
 
-export interface RunOptions {
+export interface RunOptions extends IosSigningOptions {
   action: Action;
   target?: Target;
   configuration?: Configuration;
@@ -32,7 +33,7 @@ export interface RunOptions {
   abis?: string[];
   optimization?: Optimization;
   lto?: Lto;
-  format?: 'appimage' | 'deb' | 'rpm';
+  format?: PackageFormat;
 }
 
 export interface Invocation {
@@ -80,9 +81,9 @@ export async function supportsMcpp(sdk: Sdk): Promise<boolean> {
 }
 
 export function invocationFor(project: Project, options: RunOptions, sdk?: Sdk): Invocation {
-  const { action, target, device, abis, optimization, lto } = options;
+  const { action, target, device, abis, optimization, lto, team, signIdentity, provisioningProfile, exportOptions } = options;
   const configuration = options.configuration ?? (action === 'package' ? 'release' : 'debug');
-  const cwd = project.root.fsPath;
+  const cwd = (project.preview ?? project.root).fsPath;
   if (!canRun(project, action)) {
     throw new Error('This action is unavailable for the selected project. Check its enabled targets and build system.');
   }
@@ -117,7 +118,6 @@ export function invocationFor(project: Project, options: RunOptions, sdk?: Sdk):
   const args = [action === 'watch' ? 'run' : action, target, '--config', configuration];
   if (project.buildSystem === 'cmake') args.push('--sdk', sdk.root);
   else args.push('--build-system', 'mcpp');
-  if (target === 'linux' && action === 'package' && options.format) args.push('--format', options.format);
   if (action === 'watch') {
     args.push('--watch');
   }
@@ -139,7 +139,34 @@ export function invocationFor(project: Project, options: RunOptions, sdk?: Sdk):
   if (lto) {
     args.push('--lto', lto);
   }
+  args.push(...iosSigningArguments({
+    action, target, format: options.format, team, signIdentity, provisioningProfile, exportOptions,
+  }));
   return { executable, args, cwd, env };
+}
+
+export function openIosInvocation(
+  project: Project,
+  options: Pick<IosSigningOptions, 'team' | 'signIdentity' | 'provisioningProfile'>,
+  sdk: Sdk,
+): Invocation {
+  if (!project.platforms.includes('ios') || !canBuild('ios')) {
+    throw new Error('Open in Xcode is available for iOS projects on macOS.');
+  }
+  const args = ['open', 'ios'];
+  if (project.buildSystem === 'cmake') args.push('--sdk', sdk.root);
+  else args.push('--build-system', 'mcpp');
+  if (options.team) args.push('--team', options.team);
+  if (options.provisioningProfile) {
+    if (options.signIdentity) args.push('--sign-identity', options.signIdentity);
+    args.push('--provisioning-profile', options.provisioningProfile);
+  }
+  return {
+    executable: sdk.cli,
+    args,
+    cwd: (project.preview ?? project.root).fsPath,
+    env: sdkEnvironment(sdk),
+  };
 }
 
 class CommandTerminal implements vscode.Pseudoterminal {
@@ -335,12 +362,31 @@ export class HuxerTasks implements vscode.TaskProvider, vscode.Disposable {
         (value.configuration && value.configuration !== 'debug' && value.configuration !== 'release')) {
       return undefined;
     }
-    const preferred = defaults(this.state, project, value.action, value.target);
+    if (value.format !== undefined && !isPackageFormat(value.format)) {
+      return undefined;
+    }
+    const preferred = defaults(this.state, project, value.action, value.target, value.format);
     const target = value.target ?? preferred.target;
     const abis = readAbis(target, value.abis);
     if (value.abis !== undefined && !abis) {
       return undefined;
     }
+    const format = value.format ?? preferred.format;
+    const explicitTeam = typeof value.team === 'string' ? value.team.trim() : undefined;
+    const explicitProfile = typeof value.provisioningProfile === 'string' ? value.provisioningProfile.trim() : undefined;
+    const explicitIdentity = typeof value.signIdentity === 'string' ? value.signIdentity.trim() : undefined;
+    const explicitExport = typeof value.exportOptions === 'string' ? value.exportOptions.trim() : undefined;
+    const team = explicitTeam !== undefined ? (explicitTeam || undefined) : preferred.team;
+    const teamOverridden = Boolean(explicitTeam && explicitTeam !== preferred.team);
+    const provisioningProfile = explicitProfile !== undefined
+      ? (explicitProfile || undefined)
+      : (teamOverridden ? undefined : preferred.provisioningProfile);
+    const signIdentity = !provisioningProfile
+      ? (explicitIdentity || undefined)
+      : (explicitIdentity !== undefined
+          ? (explicitIdentity || undefined)
+          : ((explicitProfile !== undefined || teamOverridden) ? undefined : preferred.signIdentity));
+    const exportOptions = explicitExport !== undefined ? (explicitExport || undefined) : preferred.exportOptions;
     return this.makeTask(project, {
       action: value.action,
       target,
@@ -349,7 +395,11 @@ export class HuxerTasks implements vscode.TaskProvider, vscode.Disposable {
       abis: abis ?? preferred.abis,
       optimization: isOptimization(value.optimization) ? value.optimization : preferred.optimization,
       lto: isLto(value.lto) ? value.lto : preferred.lto,
-      format: ['appimage', 'deb', 'rpm'].includes(value.format ?? '') ? value.format : preferred.format,
+      format,
+      team,
+      signIdentity,
+      provisioningProfile,
+      exportOptions,
     }, { definition: task.definition, name: task.name });
   }
 
@@ -380,6 +430,10 @@ export class HuxerTasks implements vscode.TaskProvider, vscode.Disposable {
       taskDefinition.lto = options.lto;
     }
     if (options.format) taskDefinition.format = options.format;
+    if (options.team) taskDefinition.team = options.team;
+    if (options.signIdentity) taskDefinition.signIdentity = options.signIdentity;
+    if (options.provisioningProfile) taskDefinition.provisioningProfile = options.provisioningProfile;
+    if (options.exportOptions) taskDefinition.exportOptions = options.exportOptions;
     const label = labels[options.action] + (project.preview && options.action !== 'doctor' ? ' Preview' : '');
     const targetLabel = options.target ? ' (' + options.target + ')' : '';
     const task = new vscode.Task(definition ?? taskDefinition, project.folder,

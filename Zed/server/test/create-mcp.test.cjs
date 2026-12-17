@@ -143,6 +143,72 @@ test('bundled dist/server.cjs MCP server end-to-end and extension workdir guard'
     const createTool = listed.result.tools.find(t => t.name === 'huxerui_create_project');
     assert.ok(createTool);
     assert.deepEqual(createTool.inputSchema.required, ['name', 'parentDir']);
+    const signingTool = listed.result.tools.find(t => t.name === 'huxerui_signing');
+    assert.ok(signingTool);
+    const bundleTool = listed.result.tools.find(t => t.name === 'huxerui_set_ios_bundle_id');
+    assert.ok(bundleTool);
+
+    // Reject non-iOS directory without fabricating platform/ios
+    const noIosBundle = await call('tools/call', {
+      name: 'huxerui_set_ios_bundle_id',
+      arguments: { projectDir: dir, bundleId: 'com.alice.demo' },
+    });
+    assert.equal(noIosBundle.result.isError, true);
+    assert.match(noIosBundle.result.content[0].text, /No iOS platform directory/);
+
+    // Reject missing bundleId and extension workdir
+    const missingBundleArg = await call('tools/call', {
+      name: 'huxerui_set_ios_bundle_id',
+      arguments: { projectDir: dir },
+    });
+    assert.equal(missingBundleArg.result.isError, true);
+    const blockedBundleDir = await call('tools/call', {
+      name: 'huxerui_set_ios_bundle_id',
+      arguments: { projectDir: fakeWorkDir, bundleId: 'com.alice.demo' },
+    });
+    assert.equal(blockedBundleDir.result.isError, true);
+    assert.match(blockedBundleDir.result.content[0].text, /Refusing to use Zed extension internal work directory/);
+
+    // Happy path on an iOS-enabled project directory
+    const iosProjectDir = await fs.mkdtemp(path.join(os.tmpdir(), 'huxerui-zed-mcp-ios-'));
+    try {
+      await fs.mkdir(path.join(iosProjectDir, 'platform', 'ios', 'Config'), { recursive: true });
+      await fs.writeFile(
+        path.join(iosProjectDir, 'platform', 'ios', 'Config', 'Base.xcconfig'),
+        'PRODUCT_BUNDLE_IDENTIFIER = com.example.demo\n',
+        'utf8',
+      );
+      const setBundle = await call('tools/call', {
+        name: 'huxerui_set_ios_bundle_id',
+        arguments: { projectDir: iosProjectDir, bundleId: 'com.alice.demo' },
+      });
+      assert.equal(setBundle.result.isError, undefined);
+      const setBundlePayload = JSON.parse(setBundle.result.content[0].text);
+      assert.equal(setBundlePayload.bundleId, 'com.alice.demo');
+      assert.match(await fs.readFile(setBundlePayload.xcconfigPath, 'utf8'), /PRODUCT_BUNDLE_IDENTIFIER = com\.alice\.demo/);
+
+      // Setting back to Base.xcconfig clears Local.xcconfig
+      const resetToBase = await call('tools/call', {
+        name: 'huxerui_set_ios_bundle_id',
+        arguments: { projectDir: iosProjectDir, bundleId: 'com.example.demo' },
+      });
+      assert.equal(resetToBase.result.isError, undefined);
+      assert.equal(JSON.parse(resetToBase.result.content[0].text).bundleId, null);
+    } finally {
+      await fs.rm(iosProjectDir, { recursive: true, force: true });
+    }
+
+    const genTool = listed.result.tools.find(t => t.name === 'huxerui_generate_zed_configs');
+    assert.ok(genTool.inputSchema.properties.iosTeam);
+    assert.ok(genTool.inputSchema.properties.iosPackageFormat);
+
+    // Invalid iosPackageFormat rejected
+    const badFormat = await call('tools/call', {
+      name: 'huxerui_generate_zed_configs',
+      arguments: { workspaceDir: dir, iosPackageFormat: 'deb' },
+    });
+    assert.equal(badFormat.result.isError, true);
+    assert.match(badFormat.result.content[0].text, /Unsupported iosPackageFormat/);
 
     // Guard: refusing to create inside Zed extension internal work directory
     const blocked = await call('tools/call', {

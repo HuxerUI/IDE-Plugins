@@ -2,7 +2,7 @@ import * as fs from 'node:fs/promises';
 import * as path from 'node:path';
 import { SourceFiles } from '../core/generated';
 import { canBuild, debugTargets, hostTarget, Project, Target } from '../core/projects';
-import { Sdk } from '../core/sdk';
+import { iosSigningArgs, Sdk, SdkSettings } from '../core/sdk';
 
 export interface ZedTaskTemplate {
   label: string;
@@ -30,17 +30,25 @@ const targetLabels: Record<Target, string> = {
   macos: 'macOS',
   linux: 'Linux',
   android: 'Android',
-  ios: 'iOS Simulator',
+  ios: 'iOS',
   web: 'Web',
 };
 
-export function buildZedTasks(project: Project, sdk?: Sdk): ZedTaskTemplate[] {
+const debugTargetLabels: Record<Exclude<Target, 'web'>, string> = {
+  windows: 'Windows',
+  macos: 'macOS',
+  linux: 'Linux',
+  android: 'Android',
+  ios: 'iOS Simulator',
+};
+
+export function buildZedTasks(project: Project, sdk?: Sdk, settings?: SdkSettings): ZedTaskTemplate[] {
   const cwd = project.preview ?? project.root;
   const relCwd = path.relative(project.workspaceRoot, cwd).split(path.sep).join('/');
   const zedCwd = relCwd ? `$ZED_WORKTREE_ROOT/${relCwd}` : '$ZED_WORKTREE_ROOT';
   const cli = sdk?.cli ?? 'huxerui';
   const env = sdk ? { HUXERUI_HOME: sdk.root } : undefined;
-  const sdkArgs = sdk ? ['--sdk', sdk.root] : [];
+  const sdkArgs = project.buildSystem === 'cmake' && sdk ? ['--sdk', sdk.root] : [];
   const projectLabel = path.basename(project.root);
 
   const tasks: ZedTaskTemplate[] = [];
@@ -76,11 +84,12 @@ export function buildZedTasks(project: Project, sdk?: Sdk): ZedTaskTemplate[] {
 
   for (const target of orderedTargets) {
     const label = targetLabels[target];
+    const iosSign = target === 'ios' ? iosSigningArgs(settings, { forPackage: false }) : [];
     tasks.push(
       {
         label: `HuxerUI (${projectLabel}): Build ${label} (Debug)`,
         command: cli,
-        args: ['build', target, '--config', 'debug', ...extraBuildSystem, ...sdkArgs],
+        args: ['build', target, '--config', 'debug', ...extraBuildSystem, ...sdkArgs, ...iosSign],
         cwd: zedCwd,
         env,
         use_new_terminal: false,
@@ -88,7 +97,7 @@ export function buildZedTasks(project: Project, sdk?: Sdk): ZedTaskTemplate[] {
       {
         label: `HuxerUI (${projectLabel}): Run ${label} (Debug)`,
         command: cli,
-        args: ['run', target, '--config', 'debug', ...extraBuildSystem, ...sdkArgs],
+        args: ['run', target, '--config', 'debug', ...extraBuildSystem, ...sdkArgs, ...iosSign],
         cwd: zedCwd,
         env,
         use_new_terminal: false,
@@ -96,29 +105,72 @@ export function buildZedTasks(project: Project, sdk?: Sdk): ZedTaskTemplate[] {
       {
         label: `HuxerUI (${projectLabel}): Run ${label} with Watch`,
         command: cli,
-        args: ['run', target, '--config', 'debug', '--watch', ...extraBuildSystem, ...sdkArgs],
+        args: ['run', target, '--config', 'debug', '--watch', ...extraBuildSystem, ...sdkArgs, ...iosSign],
         cwd: zedCwd,
         env,
         use_new_terminal: true,
         allow_concurrent_runs: false,
       },
-      {
+    );
+    if (target === 'ios') {
+      const configuredFormat = settings?.iosPackageFormat;
+      const deviceFormat = configuredFormat && configuredFormat !== 'simulator' ? configuredFormat : 'development';
+      const iosPackageSign = iosSigningArgs(settings, { forPackage: true, format: deviceFormat });
+      const packageLabel = deviceFormat === 'xcarchive'
+        ? `HuxerUI (${projectLabel}): Package iOS (xcarchive)`
+        : `HuxerUI (${projectLabel}): Package iOS (${deviceFormat} IPA)`;
+      tasks.push(
+        {
+          label: packageLabel,
+          command: cli,
+          args: ['package', 'ios', '--config', 'release', ...extraBuildSystem, ...sdkArgs, ...iosPackageSign],
+          cwd: zedCwd,
+          env,
+          use_new_terminal: false,
+        },
+        {
+          label: `HuxerUI (${projectLabel}): Package iOS (Simulator)`,
+          command: cli,
+          args: ['package', 'ios', '--config', 'release', ...extraBuildSystem, ...sdkArgs, '--format', 'simulator'],
+          cwd: zedCwd,
+          env,
+          use_new_terminal: false,
+        },
+        {
+          label: `HuxerUI (${projectLabel}): Inspect iOS Signing`,
+          command: cli,
+          args: ['signing', 'ios'],
+          cwd: zedCwd,
+          env,
+          use_new_terminal: false,
+        },
+        {
+          label: `HuxerUI (${projectLabel}): Open iOS in Xcode`,
+          command: cli,
+          args: ['open', 'ios', ...extraBuildSystem, ...sdkArgs, ...iosSign],
+          cwd: zedCwd,
+          env,
+          use_new_terminal: false,
+        },
+      );
+    } else {
+      tasks.push({
         label: `HuxerUI (${projectLabel}): Package ${label} (Release)`,
         command: cli,
         args: ['package', target, '--config', 'release', ...extraBuildSystem, ...sdkArgs],
         cwd: zedCwd,
         env,
         use_new_terminal: false,
-      },
-      {
-        label: `HuxerUI (${projectLabel}): Diagnose ${label}`,
-        command: cli,
-        args: ['doctor', target, ...sdkArgs],
-        cwd: zedCwd,
-        env,
-        use_new_terminal: false,
-      },
-    );
+      });
+    }
+    tasks.push({
+      label: `HuxerUI (${projectLabel}): Diagnose ${label}`,
+      command: cli,
+      args: ['doctor', target, ...sdkArgs],
+      cwd: zedCwd,
+      env,
+      use_new_terminal: false,
+    });
   }
   return tasks;
 }
@@ -132,7 +184,7 @@ export function buildZedDebugScenarios(project: Project, sdk?: Sdk): ZedDebugSce
     : targets;
 
   return ordered.map(target => ({
-    label: `HuxerUI (${projectLabel}): Debug ${targetLabels[target]}`,
+    label: `HuxerUI (${projectLabel}): Debug ${debugTargetLabels[target]}`,
     adapter: 'huxerui',
     request: 'launch',
     target,
@@ -141,9 +193,26 @@ export function buildZedDebugScenarios(project: Project, sdk?: Sdk): ZedDebugSce
   }));
 }
 
-function mergeByLabel<T extends { label?: string }>(existing: T[], incoming: T[]): T[] {
+function isStaleIosPackageTask(label: string | undefined, projectLabels: ReadonlySet<string>): boolean {
+  if (!label) return false;
+  for (const name of projectLabels) {
+    const prefix = `HuxerUI (${name}): Package iOS (`;
+    if (label.startsWith(prefix) && label.endsWith(')') && label !== `${prefix}Simulator)`) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function mergeByLabel<T extends { label?: string }>(
+  existing: T[],
+  incoming: T[],
+  dropStale?: (item: T) => boolean,
+): T[] {
   const incomingLabels = new Set(incoming.map(item => item.label).filter(Boolean));
-  const preserved = existing.filter(item => !item.label || !incomingLabels.has(item.label));
+  const preserved = existing.filter(item =>
+    (!item.label || !incomingLabels.has(item.label)) && !(dropStale && dropStale(item)),
+  );
   return [...preserved, ...incoming];
 }
 
@@ -151,6 +220,7 @@ export async function writeZedWorkspaceConfigs(
   workspaceRoot: string,
   projects: Project[],
   sdk?: Sdk,
+  settings?: SdkSettings,
 ): Promise<{ tasksPath: string; debugPath: string; taskCount: number; debugCount: number }> {
   const zedDir = path.join(workspaceRoot, '.zed');
   await fs.mkdir(zedDir, { recursive: true });
@@ -158,7 +228,7 @@ export async function writeZedWorkspaceConfigs(
   const tasksPath = path.join(zedDir, 'tasks.json');
   const debugPath = path.join(zedDir, 'debug.json');
 
-  const newTasks = projects.flatMap(project => buildZedTasks(project, sdk));
+  const newTasks = projects.flatMap(project => buildZedTasks(project, sdk, settings));
   const newDebug = projects.flatMap(project => buildZedDebugScenarios(project, sdk));
 
   const existingTasks = await fs.readFile(tasksPath, 'utf8')
@@ -168,7 +238,14 @@ export async function writeZedWorkspaceConfigs(
     .then(text => JSON.parse(text) as ZedDebugScenarioEntry[])
     .catch(() => []);
 
-  const mergedTasks = mergeByLabel(Array.isArray(existingTasks) ? existingTasks : [], newTasks);
+  const iosProjectLabels = new Set(
+    projects.filter(p => p.platforms.includes('ios')).map(p => path.basename(p.root)),
+  );
+  const mergedTasks = mergeByLabel(
+    Array.isArray(existingTasks) ? existingTasks : [],
+    newTasks,
+    item => isStaleIosPackageTask(item.label, iosProjectLabels),
+  );
   const mergedDebug = mergeByLabel(Array.isArray(existingDebug) ? existingDebug : [], newDebug);
 
   await fs.writeFile(tasksPath, JSON.stringify(mergedTasks, null, 2) + '\n', 'utf8');

@@ -88,18 +88,38 @@ public final class DeviceSelectorAction extends ActionGroup implements DumbAware
             actions.add(Separator.create(PlatformNames.DisplayName(platform)));
             List<HuxerUIDevice> mobile_devices = devices.stream()
                     .filter(device -> device.platform().equals(platform))
+                    .toList();
+            List<HuxerUIDevice> inline_devices = mobile_devices.stream()
+                    .filter(DeviceSelectorAction::IsInlineDevice)
                     .sorted(Comparator.comparing(HuxerUIDevice::IsReady).reversed())
                     .toList();
-            if (mobile_devices.isEmpty()) {
+            List<HuxerUIDevice> collapsed_devices = mobile_devices.stream()
+                    .filter(device -> !IsInlineDevice(device))
+                    .sorted(Comparator.comparing(device -> "offline".equalsIgnoreCase(device.state())))
+                    .toList();
+            if (inline_devices.isEmpty()) {
+                String empty_text = mobile_devices.isEmpty()
+                        ? (service.IsDiscovering() ? "Scanning…" : "No devices found")
+                        : "No ready devices";
                 actions.add(new SelectDeviceAction(project,
-                        new HuxerUIDevice(platform, "", "", ""), service.IsDiscovering() ? "Scanning…" : "No devices found"));
+                        new HuxerUIDevice(platform, "", "", ""), empty_text));
             }
-            for (HuxerUIDevice device : mobile_devices) {
-                actions.add(new SelectDeviceAction(project, device, device.name().isBlank() ? device.id() : device.name()));
+            for (HuxerUIDevice device : inline_devices) {
+                actions.add(new SelectDeviceAction(project, device, DeviceMenuLabel(device)));
+            }
+            if (!collapsed_devices.isEmpty()) {
+                actions.add(new CollapsedDevicesGroup(
+                        project, CollapsedGroupTitle(platform, collapsed_devices), collapsed_devices));
             }
         }
         actions.add(Separator.create());
         actions.add(new RefreshDevicesAction(project));
+        if (service.BuildablePlatforms().contains("ios")) {
+            var signing = ActionManager.getInstance().getAction("HuxerUI.IosSigning");
+            if (signing != null) {
+                actions.add(signing);
+            }
+        }
         var toolchain = ActionManager.getInstance().getAction("HuxerUI.Toolchain");
         if (toolchain != null) {
             actions.add(toolchain);
@@ -109,6 +129,54 @@ public final class DeviceSelectorAction extends ActionGroup implements DumbAware
 
     private static boolean IsMobile(String platform) {
         return platform.equals("android") || platform.equals("ios");
+    }
+
+    static boolean IsInlineDevice(HuxerUIDevice device) {
+        return device.IsReady() || device.id().isBlank() || "unauthorized".equalsIgnoreCase(device.state());
+    }
+
+    static String DeviceMenuLabel(HuxerUIDevice device) {
+        String base_name = device.name().isBlank() ? device.id() : device.name();
+        String kind_tag = device.IsPhysicalIos() ? " (Device)" : device.IsIosSimulator() ? " (Simulator)" : "";
+        return base_name + kind_tag;
+    }
+
+    static String CollapsedGroupTitle(String platform, List<HuxerUIDevice> collapsed) {
+        long offline_count = collapsed.stream()
+                .filter(device -> "offline".equalsIgnoreCase(device.state()))
+                .count();
+        int total = collapsed.size();
+        if (offline_count == total) {
+            boolean all_ios_simulators = platform.equals("ios")
+                    && collapsed.stream().allMatch(HuxerUIDevice::IsIosSimulator);
+            return (all_ios_simulators ? "Offline Simulators" : "Offline Devices") + " (" + total + ")";
+        }
+        if (offline_count == 0) {
+            return "Unavailable Devices (" + total + ")";
+        }
+        return "Offline & Unavailable (" + total + ")";
+    }
+
+    private static final class CollapsedDevicesGroup extends ActionGroup implements DumbAware {
+        private final AnAction[] children_;
+
+        private CollapsedDevicesGroup(Project project, String title, List<HuxerUIDevice> devices) {
+            super(title, true);
+            getTemplatePresentation().setDisableGroupIfEmpty(false);
+            children_ = devices.stream()
+                    .map(device -> (AnAction) new SelectDeviceAction(project, device, DeviceMenuLabel(device)))
+                    .toArray(AnAction[]::new);
+        }
+
+        @Override
+        public @NotNull ActionUpdateThread getActionUpdateThread() {
+            return ActionUpdateThread.BGT;
+        }
+
+        @Override
+        public AnAction @NotNull [] getChildren(@Nullable AnActionEvent event) {
+            return children_;
+        }
     }
 
     static HuxerUIDevice ActiveDevice(Project project, List<HuxerUIDevice> devices) {
@@ -149,6 +217,11 @@ public final class DeviceSelectorAction extends ActionGroup implements DumbAware
                 return;
             }
             SelectRunConfiguration(project_, device_);
+        }
+
+        @Override
+        public @NotNull ActionUpdateThread getActionUpdateThread() {
+            return ActionUpdateThread.BGT;
         }
 
         @Override

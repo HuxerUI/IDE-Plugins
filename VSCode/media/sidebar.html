@@ -110,7 +110,37 @@
           <button id="refresh-devices" class="quiet" type="button">Refresh</button>
         </div>
         <p id="device-help" class="muted" hidden></p>
+        <details id="device-unavailable" class="compact-details" hidden>
+          <summary id="device-unavailable-summary" class="muted"></summary>
+          <ul id="device-unavailable-list" class="device-list"></ul>
+        </details>
       </div>
+      <details id="ios-signing-field" hidden>
+        <summary id="ios-signing-summary">iOS signing</summary>
+        <label for="ios-bundle-id">Bundle ID (Local.xcconfig)</label>
+        <div class="inline">
+          <input id="ios-bundle-id" type="text" placeholder="com.yourname.myapp" spellcheck="false">
+          <button id="save-bundle-id" class="quiet" type="button" hidden>Save</button>
+          <button id="suggest-bundle-id" class="quiet" type="button" hidden>Suggest</button>
+          <button id="reset-bundle-id" class="quiet" type="button" hidden>Reset</button>
+        </div>
+        <label for="ios-team">Signing team</label>
+        <div class="inline">
+          <select id="ios-team"><option value="">Project default (Auto)</option></select>
+          <button id="refresh-signing" class="quiet" type="button">Refresh</button>
+        </div>
+        <p id="ios-signing-help" class="muted" hidden></p>
+        <details id="ios-manual-signing" class="nested">
+          <summary>Manual signing (profile &amp; certificate)</summary>
+          <label for="ios-provisioning-profile">Provisioning profile</label>
+          <select id="ios-provisioning-profile"><option value="">Automatic (Xcode managed)</option></select>
+          <label for="ios-sign-identity">Certificate</label>
+          <select id="ios-sign-identity" disabled><option value="">Managed by Xcode (Automatic)</option></select>
+        </details>
+        <div class="links">
+          <button data-action="openIos" class="quiet" type="button">Open in Xcode</button>
+        </div>
+      </details>
       <div class="actions">
         <button data-action="run" type="button" class="primary">Run</button>
         <button data-action="debug" type="button">Debug</button>
@@ -145,6 +175,26 @@
         <div id="format-field" hidden>
           <label for="format">Linux format</label>
           <select id="format"><option value="appimage">AppImage</option><option value="deb">Deb</option><option value="rpm">RPM</option></select>
+        </div>
+        <div id="ios-format-field" hidden>
+          <label for="ios-format">iOS format</label>
+          <select id="ios-format">
+            <option value="development">Development (.ipa)</option>
+            <option value="ad-hoc">Ad Hoc (.ipa)</option>
+            <option value="app-store">App Store (.ipa)</option>
+            <option value="enterprise">Enterprise (.ipa)</option>
+            <option value="xcarchive">Xcode Archive (.xcarchive)</option>
+            <option value="simulator">Simulator (.app)</option>
+          </select>
+          <p id="ios-format-help" class="muted" hidden>Simulator packaging produces an unsigned .app bundle.</p>
+        </div>
+        <div id="ios-export-options-field" hidden>
+          <label for="ios-export-options">ExportOptions.plist</label>
+          <div class="inline">
+            <input id="ios-export-options" type="text" placeholder="Auto-generated" spellcheck="false">
+            <button id="browse-export-options" class="quiet" type="button">Browse</button>
+            <button id="clear-export-options" class="quiet" type="button" hidden>Clear</button>
+          </div>
         </div>
         <div class="links">
           <button data-action="package" type="button">Package</button>

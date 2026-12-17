@@ -167,7 +167,7 @@ export async function createProject(
   let debugPath: string | undefined;
   const discovered = await discoverProjects([destination]);
   if (discovered.length) {
-    const configs = await writeZedWorkspaceConfigs(destination, discovered, sdk);
+    const configs = await writeZedWorkspaceConfigs(destination, discovered, sdk, sdkSettings);
     tasksPath = configs.tasksPath;
     debugPath = configs.debugPath;
   }

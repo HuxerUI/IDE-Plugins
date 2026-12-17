@@ -11,7 +11,7 @@ Use this checklist for changes to the HuxerUI workflow. The [comparison table](.
 
 ## Build, run and debug
 
-- Carry the selected project, platform, device and build options into the action. Handle disconnected devices and incompatible build systems before launch.
+- Carry the selected project, platform, device, iOS code-signing selection, package format and build options into the action. Handle disconnected devices and incompatible build systems before launch.
 - Link compiler errors to source locations, expose package outputs, and stop Watch without leaving a second app running.
 - Make debugger prerequisites clear for the host and device. Check desktop, Android and iOS Simulator independently.
 

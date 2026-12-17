@@ -22,6 +22,7 @@ import com.intellij.util.Alarm;
 import com.intellij.util.messages.Topic;
 import com.intellij.util.xmlb.XmlSerializerUtil;
 import org.huxerui.jetbrains.cli.HuxerUICommand;
+import org.huxerui.jetbrains.cli.HuxerUIIosSigning;
 import org.huxerui.jetbrains.run.AndroidDeviceAbis;
 import org.huxerui.jetbrains.run.DeviceOutputParser;
 import org.huxerui.jetbrains.run.DeviceSelectorAction;
@@ -33,8 +34,11 @@ import org.jetbrains.annotations.Nullable;
 
 import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Locale;
 import java.util.Objects;
+import java.util.Set;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
@@ -56,6 +60,11 @@ public final class HuxerUIProjectService implements Disposable, PersistentStateC
         public String device_name = "";
         public String profile = "debug";
         public String sdk_home = "";
+        public String ios_team = "";
+        public String ios_sign_identity = "";
+        public String ios_provisioning_profile = "";
+        public String ios_package_format = "";
+        public String ios_export_options = "";
         public boolean windows_waiting_for_msvc;
     }
 
@@ -64,6 +73,8 @@ public final class HuxerUIProjectService implements Disposable, PersistentStateC
     private final Alarm reconfigure_ = new Alarm(Alarm.ThreadToUse.SWING_THREAD, this);
     private StateData state_ = new StateData();
     private volatile List<HuxerUIDevice> devices_ = List.of();
+    private volatile HuxerUIIosSigning.Catalog ios_signing_catalog_ = HuxerUIIosSigning.Catalog.Empty();
+    private volatile Path ios_signing_sdk_;
     private volatile Path discovered_sdk_;
     private volatile long last_refresh_;
     private final AtomicLong discovery_id_ = new AtomicLong();
@@ -200,6 +211,8 @@ public final class HuxerUIProjectService implements Disposable, PersistentStateC
         last_refresh_ = 0;
         devices_ = List.of();
         discovered_sdk_ = null;
+        ios_signing_catalog_ = HuxerUIIosSigning.Catalog.Empty();
+        ios_signing_sdk_ = null;
     }
 
     public @Nullable Path SdkCli() {
@@ -325,7 +338,11 @@ public final class HuxerUIProjectService implements Disposable, PersistentStateC
             try {
                 var devices = DeviceOutputParser.Parse(platform,
                         HuxerUICommand.Capture(home, cli, root, List.of("devices", platform)).getStdout());
-                result.addAll(platform.equals("android") ? AndroidDeviceAbis.Load(home, cli, root, devices) : devices);
+                if (platform.equals("android")) {
+                    result.addAll(AndroidDeviceAbis.Load(home, cli, root, devices));
+                } else {
+                    result.addAll(TagIosDeviceKinds(root, devices));
+                }
             } catch (Exception error) {
                 result.add(new HuxerUIDevice(platform, "", "Device discovery failed", "unavailable"));
                 if (failure == null) {
@@ -394,6 +411,101 @@ public final class HuxerUIProjectService implements Disposable, PersistentStateC
 
     public void SetProfile(String profile) {
         state_.profile = profile.equals("release") ? "release" : "debug";
+    }
+
+    public HuxerUIIosSigning.Selection IosSigning() {
+        return new HuxerUIIosSigning.Selection(
+                state_.ios_team,
+                state_.ios_sign_identity,
+                state_.ios_provisioning_profile,
+                state_.ios_export_options
+        ).Effective();
+    }
+
+    public void SetIosSigning(HuxerUIIosSigning.Selection selection) {
+        var resolved = selection == null ? HuxerUIIosSigning.Selection.Empty() : selection.Effective();
+        state_.ios_team = resolved.team();
+        state_.ios_sign_identity = resolved.sign_identity();
+        state_.ios_provisioning_profile = resolved.provisioning_profile();
+        state_.ios_export_options = resolved.export_options();
+    }
+
+    public String IosPackageFormat() {
+        return state_.ios_package_format == null ? "" : state_.ios_package_format;
+    }
+
+    public void SetIosPackageFormat(String format) {
+        state_.ios_package_format = format == null ? "" : format.strip();
+    }
+
+    public boolean IsPhysicalIosDevice(String device_id) {
+        if (device_id == null || device_id.isBlank()) {
+            return false;
+        }
+        return devices_.stream()
+                .anyMatch(device -> device.platform().equals("ios")
+                        && device.id().equalsIgnoreCase(device_id)
+                        && device.IsPhysicalIos());
+    }
+
+    private static List<HuxerUIDevice> TagIosDeviceKinds(Path root, List<HuxerUIDevice> devices) {
+        if (devices.isEmpty() || !HostPlatformId().equals("macos")) {
+            return devices;
+        }
+        try {
+            var command = HuxerUICommand.LocalCommand("xcrun", root, List.of("simctl", "list", "devices", "--json"));
+            var output = new CapturingProcessHandler(command).runProcess(5_000);
+            if (output.getExitCode() != 0 || output.getStdout().isBlank()) {
+                return devices;
+            }
+            var parsed = JsonParser.parseString(output.getStdout()).getAsJsonObject();
+            if (!parsed.has("devices") || !parsed.get("devices").isJsonObject()) {
+                return devices;
+            }
+            Set<String> simulator_udids = new HashSet<>();
+            for (var entry : parsed.getAsJsonObject("devices").entrySet()) {
+                if (!entry.getValue().isJsonArray()) {
+                    continue;
+                }
+                for (var item : entry.getValue().getAsJsonArray()) {
+                    if (item.isJsonObject() && item.getAsJsonObject().has("udid")) {
+                        simulator_udids.add(item.getAsJsonObject().get("udid").getAsString().toLowerCase(Locale.ROOT));
+                    }
+                }
+            }
+            return devices.stream().map(device -> {
+                if (device.id().isBlank()) {
+                    return device;
+                }
+                String kind = simulator_udids.contains(device.id().toLowerCase(Locale.ROOT)) ? "simulator" : "physical";
+                return new HuxerUIDevice(device.platform(), device.id(), device.name(), device.state(), device.abis(), kind);
+            }).toList();
+        } catch (Exception ignored) {
+            return devices;
+        }
+    }
+
+    public HuxerUIIosSigning.Catalog CachedIosSigningCatalog() {
+        return Objects.equals(SdkCli(), ios_signing_sdk_) ? ios_signing_catalog_ : HuxerUIIosSigning.Catalog.Empty();
+    }
+
+    public void ClearIosSigningCache() {
+        ios_signing_catalog_ = HuxerUIIosSigning.Catalog.Empty();
+        ios_signing_sdk_ = null;
+    }
+
+    public HuxerUIIosSigning.Catalog RefreshIosSigning() throws Exception {
+        HuxerUICommand.RequireTrusted(project_);
+        Path home = SdkHome();
+        Path cli = home == null ? null : SdkLayout.FindCli(home);
+        Path root = ApplicationRoot();
+        if (home == null || cli == null || root == null) {
+            throw new IllegalStateException("Select a HuxerUI SDK and iOS application first.");
+        }
+        var catalog = HuxerUIIosSigning.Discover(home, cli, root);
+        ios_signing_catalog_ = catalog;
+        ios_signing_sdk_ = cli;
+        return catalog;
     }
 
     public static String HostPlatformId() {

@@ -408,7 +408,8 @@ function findOwnerProject(projects, filePath) {
 var import_node_child_process2 = require("node:child_process"), import_node_fs2 = require("node:fs"), fs2 = __toESM(require("node:fs/promises")), os = __toESM(require("node:os")), path3 = __toESM(require("node:path")), import_node_util = require("node:util"), execFileAsync = (0, import_node_util.promisify)(import_node_child_process2.execFile), executableName = process.platform === "win32" ? "huxerui.exe" : "huxerui", targetAbis = {
   android: ["arm64-v8a", "x86_64"],
   ios: ["arm64", "x86_64"]
-}, pathKey = Object.keys(process.env).find((key) => key.toUpperCase() === "PATH") ?? "PATH";
+};
+var iosIpaFormats = ["development", "ad-hoc", "app-store", "enterprise"], iosPackageFormats = [...iosIpaFormats, "xcarchive", "simulator"], pathKey = Object.keys(process.env).find((key) => key.toUpperCase() === "PATH") ?? "PATH";
 function sdkEnvironment(sdk, baseEnv = process.env) {
   return {
     ...baseEnv,
@@ -438,10 +439,10 @@ function supportsLivePreview(version) {
   return major > 0 || minor >= 6;
 }
 async function fileExists(filePath) {
-  return fs2.stat(filePath).then((stat6) => stat6.isFile(), () => !1);
+  return fs2.stat(filePath).then((stat7) => stat7.isFile(), () => !1);
 }
 async function directoryExists(dirPath) {
-  return fs2.stat(dirPath).then((stat6) => stat6.isDirectory(), () => !1);
+  return fs2.stat(dirPath).then((stat7) => stat7.isDirectory(), () => !1);
 }
 async function hasInstalledLayout(root) {
   let configPath = path3.join("cmake", "HuxerUI", "HuxerUIConfig.cmake"), lib = path3.join(root, "lib"), subdirs = await fs2.readdir(lib, { withFileTypes: !0 }).catch(() => []), prefixes = [
@@ -606,6 +607,182 @@ async function readyDevices(sdk, projectRoot, target) {
     return device;
   }));
 }
+function isIosPackageFormat(value) {
+  return typeof value == "string" && iosPackageFormats.includes(value);
+}
+function isExpiredDate(value, now = Date.now()) {
+  if (!value) return !1;
+  let timestamp = Date.parse(value);
+  return Number.isFinite(timestamp) && timestamp < now;
+}
+function parseIosSigningCatalog(json, now = Date.now()) {
+  let parsed = JSON.parse(json);
+  if (parsed?.schema !== 1 || parsed.platform !== "ios" || !Array.isArray(parsed.teams) || !Array.isArray(parsed.certificates) || !Array.isArray(parsed.profiles))
+    throw new Error("The HuxerUI CLI returned an invalid iOS signing catalog.");
+  let teams = [];
+  for (let entry of parsed.teams) {
+    if (!entry || typeof entry != "object") continue;
+    let raw = entry;
+    typeof raw.id != "string" || !raw.id || teams.push({
+      id: raw.id,
+      name: typeof raw.name == "string" ? raw.name : "",
+      type: typeof raw.type == "string" && raw.type ? raw.type : void 0,
+      freeProvisioning: raw.freeProvisioning === !0
+    });
+  }
+  let certificates = [];
+  for (let entry of parsed.certificates) {
+    if (!entry || typeof entry != "object") continue;
+    let raw = entry;
+    typeof raw.sha1 != "string" || !raw.sha1 || typeof raw.name != "string" || certificates.push({
+      sha1: raw.sha1,
+      name: raw.name,
+      teamId: typeof raw.teamId == "string" && raw.teamId ? raw.teamId : void 0,
+      teamName: typeof raw.teamName == "string" && raw.teamName ? raw.teamName : void 0,
+      expires: typeof raw.expires == "string" && raw.expires ? raw.expires : void 0
+    });
+  }
+  let profiles = [];
+  for (let entry of parsed.profiles) {
+    if (!entry || typeof entry != "object") continue;
+    let raw = entry;
+    if (typeof raw.uuid != "string" || !raw.uuid || typeof raw.name != "string") continue;
+    let expires = typeof raw.expires == "string" ? raw.expires : "";
+    profiles.push({
+      uuid: raw.uuid,
+      name: raw.name,
+      teamId: typeof raw.teamId == "string" ? raw.teamId : "",
+      teamName: typeof raw.teamName == "string" ? raw.teamName : "",
+      bundleIdPattern: typeof raw.bundleIdPattern == "string" ? raw.bundleIdPattern : "",
+      exportMethod: typeof raw.exportMethod == "string" ? raw.exportMethod : "",
+      expires,
+      xcodeManaged: raw.xcodeManaged === !0,
+      matchesProject: typeof raw.matchesProject == "boolean" ? raw.matchesProject : void 0,
+      expired: isExpiredDate(expires, now)
+    });
+  }
+  return profiles.sort((a, b) => {
+    if (a.expired !== b.expired) return a.expired ? 1 : -1;
+    let aMatch = a.matchesProject === !0 ? 1 : 0, bMatch = b.matchesProject === !0 ? 1 : 0;
+    return aMatch !== bMatch ? bMatch - aMatch : a.name.localeCompare(b.name) || a.uuid.localeCompare(b.uuid);
+  }), {
+    bundleIdentifier: typeof parsed.bundleIdentifier == "string" && parsed.bundleIdentifier ? parsed.bundleIdentifier : void 0,
+    teams,
+    certificates,
+    profiles
+  };
+}
+async function discoverIosSigning(sdk, projectRoot) {
+  let output = await sdkCommand(sdk, ["signing", "ios", "--json"], projectRoot, 3e4);
+  return parseIosSigningCatalog(output);
+}
+function iosSigningArgs(settings = {}, options = {}) {
+  let args = [], format = options.format ?? (options.forPackage ? settings.iosPackageFormat : void 0);
+  if (options.forPackage && format && (args.push("--format", format), format === "simulator"))
+    return args;
+  let team = settings.iosTeam?.trim(), signIdentity = settings.iosSignIdentity?.trim(), provisioningProfile = settings.iosProvisioningProfile?.trim(), exportOptions = settings.iosExportOptions?.trim();
+  return team && args.push("--team", team), provisioningProfile && (signIdentity && args.push("--sign-identity", signIdentity), args.push("--provisioning-profile", provisioningProfile)), options.forPackage && exportOptions && format !== "simulator" && format !== "xcarchive" && args.push("--export-options", exportOptions), args;
+}
+function formatIosSigningSummary(catalog) {
+  let activeProfiles = catalog.profiles.filter((profile) => !profile.expired), matching = activeProfiles.filter((profile) => profile.matchesProject), teams = catalog.teams.map((team) => `${team.id}${team.name ? ` (${team.name})` : ""}`).join(", ") || "none", placeholderHint = isPlaceholderBundleId(catalog.bundleIdentifier) ? ` | Warning: ${catalog.bundleIdentifier} is usually taken on Apple Developer Portal (suggested: ${suggestUniqueBundleId(catalog.bundleIdentifier, catalog.teams[0]?.id)})` : "";
+  return [
+    catalog.bundleIdentifier ? `Bundle ID: ${catalog.bundleIdentifier}` : "",
+    `Teams (${catalog.teams.length}): ${teams}`,
+    `Certificates: ${catalog.certificates.length}`,
+    `Profiles: ${activeProfiles.length} active${matching.length ? ` (${matching.length} matching project)` : ""}`
+  ].filter(Boolean).join(" | ") + placeholderHint;
+}
+var bundleIdPattern = /^[A-Za-z][A-Za-z0-9-]*(?:\.[A-Za-z0-9-]+)+$/, genericUsernames = /* @__PURE__ */ new Set([
+  "root",
+  "admin",
+  "administrator",
+  "user",
+  "runner",
+  "runneradmin",
+  "default",
+  "mac",
+  "macos",
+  "apple"
+]);
+function isValidBundleId(value) {
+  return bundleIdPattern.test(value.trim());
+}
+function isPlaceholderBundleId(value) {
+  if (!value) return !1;
+  let lower = value.trim().toLowerCase();
+  return lower.startsWith("com.example.") || lower.startsWith("org.example.");
+}
+function suggestUniqueBundleId(currentBundleId, teamId, username) {
+  let suffix = "myapp";
+  if (currentBundleId?.trim()) {
+    let trimmed = currentBundleId.trim(), dot = trimmed.lastIndexOf("."), tail = (dot >= 0 ? trimmed.slice(dot + 1) : trimmed).toLowerCase().replace(/[^a-z0-9-]/g, "");
+    tail && /^[a-z]/.test(tail) && (suffix = tail);
+  }
+  let cleanUser = (username ?? (() => {
+    try {
+      return os.userInfo().username;
+    } catch {
+      return process.env.USER ?? "";
+    }
+  })()).toLowerCase().replace(/[^a-z0-9]/g, "");
+  if (cleanUser && /^[a-z]/.test(cleanUser) && !genericUsernames.has(cleanUser))
+    return `com.${cleanUser}.${suffix}`;
+  let cleanTeam = (teamId ?? "").toLowerCase().replace(/[^a-z0-9]/g, "");
+  return cleanTeam ? `com.dev${cleanTeam}.${suffix}` : `com.local.${suffix}`;
+}
+function isUsableSigningValue(value) {
+  return !!(value && value.trim() && value.trim() !== "YOUR_TEAM_ID" && !value.trim().startsWith("$("));
+}
+function isXcconfigAssignment(rawLine, key) {
+  let comment = rawLine.indexOf("//"), line = (comment >= 0 ? rawLine.slice(0, comment) : rawLine).trim();
+  if (!line || line.startsWith("#")) return !1;
+  let eq = line.indexOf("=");
+  if (eq < 0) return !1;
+  let lhsRaw = line.slice(0, eq).trim(), bracket = lhsRaw.indexOf("[");
+  return (bracket >= 0 ? lhsRaw.slice(0, bracket) : lhsRaw).trim() === key;
+}
+async function readXcconfigValue(file, key) {
+  let content = await fs2.readFile(file, "utf8").catch(() => {
+  });
+  if (content === void 0) return;
+  let found;
+  for (let rawLine of content.split(/\r?\n/)) {
+    let comment = rawLine.indexOf("//"), line = (comment >= 0 ? rawLine.slice(0, comment) : rawLine).trim();
+    if (!line || line.startsWith("#")) continue;
+    let eq = line.indexOf("=");
+    if (eq < 0) continue;
+    let lhsRaw = line.slice(0, eq).trim(), bracket = lhsRaw.indexOf("[");
+    if ((bracket >= 0 ? lhsRaw.slice(0, bracket) : lhsRaw).trim() !== key) continue;
+    let rhs = line.slice(eq + 1).trim();
+    rhs.length >= 2 && rhs.startsWith('"') && rhs.endsWith('"') && (rhs = rhs.slice(1, -1).trim()), found = rhs;
+  }
+  return found;
+}
+async function readLocalBundleId(appRoot) {
+  let value = await readXcconfigValue(path3.join(appRoot, "platform", "ios", "Config", "Local.xcconfig"), "PRODUCT_BUNDLE_IDENTIFIER");
+  return isUsableSigningValue(value) ? value.trim() : void 0;
+}
+async function readBaseBundleId(appRoot) {
+  let value = await readXcconfigValue(path3.join(appRoot, "platform", "ios", "Config", "Base.xcconfig"), "PRODUCT_BUNDLE_IDENTIFIER");
+  return isUsableSigningValue(value) ? value.trim() : void 0;
+}
+async function readEffectiveBundleId(appRoot) {
+  return await readLocalBundleId(appRoot) ?? await readBaseBundleId(appRoot);
+}
+async function writeLocalBundleId(appRoot, bundleId) {
+  let cleaned = bundleId.trim();
+  if (cleaned && !isValidBundleId(cleaned))
+    throw new Error("Bundle ID must be a reverse-domain identifier (for example com.yourname.myapp).");
+  let file = path3.join(appRoot, "platform", "ios", "Config", "Local.xcconfig"), existing = await fs2.readFile(file, "utf8").catch(() => {
+  }), lines = existing !== void 0 ? existing.split(/\r?\n/) : [];
+  lines.length && lines[lines.length - 1] === "" && lines.pop();
+  let replaced = !1, output = [];
+  for (let line of lines)
+    isXcconfigAssignment(line, "PRODUCT_BUNDLE_IDENTIFIER") ? cleaned && !replaced && (output.push(`PRODUCT_BUNDLE_IDENTIFIER = ${cleaned}`), replaced = !0) : output.push(line);
+  return cleaned && !replaced && output.push(`PRODUCT_BUNDLE_IDENTIFIER = ${cleaned}`), output.every((line) => !line.trim()) ? (await fs2.rm(file, { force: !0 }), file) : (await fs2.mkdir(path3.dirname(file), { recursive: !0 }), await fs2.writeFile(file, output.join(`
+`) + `
+`, "utf8"), file);
+}
 
 // src/editor/tasks.ts
 var fs4 = __toESM(require("node:fs/promises")), path5 = __toESM(require("node:path"));
@@ -669,11 +846,17 @@ var targetLabels = {
   macos: "macOS",
   linux: "Linux",
   android: "Android",
-  ios: "iOS Simulator",
+  ios: "iOS",
   web: "Web"
+}, debugTargetLabels = {
+  windows: "Windows",
+  macos: "macOS",
+  linux: "Linux",
+  android: "Android",
+  ios: "iOS Simulator"
 };
-function buildZedTasks(project, sdk) {
-  let cwd = project.preview ?? project.root, relCwd = path5.relative(project.workspaceRoot, cwd).split(path5.sep).join("/"), zedCwd = relCwd ? `$ZED_WORKTREE_ROOT/${relCwd}` : "$ZED_WORKTREE_ROOT", cli = sdk?.cli ?? "huxerui", env = sdk ? { HUXERUI_HOME: sdk.root } : void 0, sdkArgs = sdk ? ["--sdk", sdk.root] : [], projectLabel = path5.basename(project.root), tasks = [];
+function buildZedTasks(project, sdk, settings) {
+  let cwd = project.preview ?? project.root, relCwd = path5.relative(project.workspaceRoot, cwd).split(path5.sep).join("/"), zedCwd = relCwd ? `$ZED_WORKTREE_ROOT/${relCwd}` : "$ZED_WORKTREE_ROOT", cli = sdk?.cli ?? "huxerui", env = sdk ? { HUXERUI_HOME: sdk.root } : void 0, sdkArgs = project.buildSystem === "cmake" && sdk ? ["--sdk", sdk.root] : [], projectLabel = path5.basename(project.root), tasks = [];
   if (project.buildSystem === "mcpp" && !project.platforms.length)
     return tasks.push(
       {
@@ -695,12 +878,12 @@ function buildZedTasks(project, sdk) {
     ), tasks;
   let buildable = project.platforms.filter(canBuild), orderedTargets = hostTarget && buildable.includes(hostTarget) ? [hostTarget, ...buildable.filter((t) => t !== hostTarget)] : buildable, extraBuildSystem = project.buildSystem === "mcpp" ? ["--build-system", "mcpp"] : [];
   for (let target of orderedTargets) {
-    let label = targetLabels[target];
-    tasks.push(
+    let label = targetLabels[target], iosSign = target === "ios" ? iosSigningArgs(settings, { forPackage: !1 }) : [];
+    if (tasks.push(
       {
         label: `HuxerUI (${projectLabel}): Build ${label} (Debug)`,
         command: cli,
-        args: ["build", target, "--config", "debug", ...extraBuildSystem, ...sdkArgs],
+        args: ["build", target, "--config", "debug", ...extraBuildSystem, ...sdkArgs, ...iosSign],
         cwd: zedCwd,
         env,
         use_new_terminal: !1
@@ -708,7 +891,7 @@ function buildZedTasks(project, sdk) {
       {
         label: `HuxerUI (${projectLabel}): Run ${label} (Debug)`,
         command: cli,
-        args: ["run", target, "--config", "debug", ...extraBuildSystem, ...sdkArgs],
+        args: ["run", target, "--config", "debug", ...extraBuildSystem, ...sdkArgs, ...iosSign],
         cwd: zedCwd,
         env,
         use_new_terminal: !1
@@ -716,36 +899,72 @@ function buildZedTasks(project, sdk) {
       {
         label: `HuxerUI (${projectLabel}): Run ${label} with Watch`,
         command: cli,
-        args: ["run", target, "--config", "debug", "--watch", ...extraBuildSystem, ...sdkArgs],
+        args: ["run", target, "--config", "debug", "--watch", ...extraBuildSystem, ...sdkArgs, ...iosSign],
         cwd: zedCwd,
         env,
         use_new_terminal: !0,
         allow_concurrent_runs: !1
-      },
-      {
+      }
+    ), target === "ios") {
+      let configuredFormat = settings?.iosPackageFormat, deviceFormat = configuredFormat && configuredFormat !== "simulator" ? configuredFormat : "development", iosPackageSign = iosSigningArgs(settings, { forPackage: !0, format: deviceFormat }), packageLabel = deviceFormat === "xcarchive" ? `HuxerUI (${projectLabel}): Package iOS (xcarchive)` : `HuxerUI (${projectLabel}): Package iOS (${deviceFormat} IPA)`;
+      tasks.push(
+        {
+          label: packageLabel,
+          command: cli,
+          args: ["package", "ios", "--config", "release", ...extraBuildSystem, ...sdkArgs, ...iosPackageSign],
+          cwd: zedCwd,
+          env,
+          use_new_terminal: !1
+        },
+        {
+          label: `HuxerUI (${projectLabel}): Package iOS (Simulator)`,
+          command: cli,
+          args: ["package", "ios", "--config", "release", ...extraBuildSystem, ...sdkArgs, "--format", "simulator"],
+          cwd: zedCwd,
+          env,
+          use_new_terminal: !1
+        },
+        {
+          label: `HuxerUI (${projectLabel}): Inspect iOS Signing`,
+          command: cli,
+          args: ["signing", "ios"],
+          cwd: zedCwd,
+          env,
+          use_new_terminal: !1
+        },
+        {
+          label: `HuxerUI (${projectLabel}): Open iOS in Xcode`,
+          command: cli,
+          args: ["open", "ios", ...extraBuildSystem, ...sdkArgs, ...iosSign],
+          cwd: zedCwd,
+          env,
+          use_new_terminal: !1
+        }
+      );
+    } else
+      tasks.push({
         label: `HuxerUI (${projectLabel}): Package ${label} (Release)`,
         command: cli,
         args: ["package", target, "--config", "release", ...extraBuildSystem, ...sdkArgs],
         cwd: zedCwd,
         env,
         use_new_terminal: !1
-      },
-      {
-        label: `HuxerUI (${projectLabel}): Diagnose ${label}`,
-        command: cli,
-        args: ["doctor", target, ...sdkArgs],
-        cwd: zedCwd,
-        env,
-        use_new_terminal: !1
-      }
-    );
+      });
+    tasks.push({
+      label: `HuxerUI (${projectLabel}): Diagnose ${label}`,
+      command: cli,
+      args: ["doctor", target, ...sdkArgs],
+      cwd: zedCwd,
+      env,
+      use_new_terminal: !1
+    });
   }
   return tasks;
 }
 function buildZedDebugScenarios(project, sdk) {
   let relProject = path5.relative(project.workspaceRoot, project.root).split(path5.sep).join("/"), projectLabel = path5.basename(project.root), targets2 = debugTargets(project);
   return (hostTarget && targets2.includes(hostTarget) ? [hostTarget, ...targets2.filter((t) => t !== hostTarget)] : targets2).map((target) => ({
-    label: `HuxerUI (${projectLabel}): Debug ${targetLabels[target]}`,
+    label: `HuxerUI (${projectLabel}): Debug ${debugTargetLabels[target]}`,
     adapter: "huxerui",
     request: "launch",
     target,
@@ -753,14 +972,31 @@ function buildZedDebugScenarios(project, sdk) {
     ...sdk ? { sdk: sdk.root } : {}
   }));
 }
-function mergeByLabel(existing, incoming) {
-  let incomingLabels = new Set(incoming.map((item) => item.label).filter(Boolean));
-  return [...existing.filter((item) => !item.label || !incomingLabels.has(item.label)), ...incoming];
+function isStaleIosPackageTask(label, projectLabels) {
+  if (!label) return !1;
+  for (let name of projectLabels) {
+    let prefix = `HuxerUI (${name}): Package iOS (`;
+    if (label.startsWith(prefix) && label.endsWith(")") && label !== `${prefix}Simulator)`)
+      return !0;
+  }
+  return !1;
 }
-async function writeZedWorkspaceConfigs(workspaceRoot, projects, sdk) {
+function mergeByLabel(existing, incoming, dropStale) {
+  let incomingLabels = new Set(incoming.map((item) => item.label).filter(Boolean));
+  return [...existing.filter(
+    (item) => (!item.label || !incomingLabels.has(item.label)) && !(dropStale && dropStale(item))
+  ), ...incoming];
+}
+async function writeZedWorkspaceConfigs(workspaceRoot, projects, sdk, settings) {
   let zedDir = path5.join(workspaceRoot, ".zed");
   await fs4.mkdir(zedDir, { recursive: !0 });
-  let tasksPath = path5.join(zedDir, "tasks.json"), debugPath = path5.join(zedDir, "debug.json"), newTasks = projects.flatMap((project) => buildZedTasks(project, sdk)), newDebug = projects.flatMap((project) => buildZedDebugScenarios(project, sdk)), existingTasks = await fs4.readFile(tasksPath, "utf8").then((text) => JSON.parse(text)).catch(() => []), existingDebug = await fs4.readFile(debugPath, "utf8").then((text) => JSON.parse(text)).catch(() => []), mergedTasks = mergeByLabel(Array.isArray(existingTasks) ? existingTasks : [], newTasks), mergedDebug = mergeByLabel(Array.isArray(existingDebug) ? existingDebug : [], newDebug);
+  let tasksPath = path5.join(zedDir, "tasks.json"), debugPath = path5.join(zedDir, "debug.json"), newTasks = projects.flatMap((project) => buildZedTasks(project, sdk, settings)), newDebug = projects.flatMap((project) => buildZedDebugScenarios(project, sdk)), existingTasks = await fs4.readFile(tasksPath, "utf8").then((text) => JSON.parse(text)).catch(() => []), existingDebug = await fs4.readFile(debugPath, "utf8").then((text) => JSON.parse(text)).catch(() => []), iosProjectLabels = new Set(
+    projects.filter((p) => p.platforms.includes("ios")).map((p) => path5.basename(p.root))
+  ), mergedTasks = mergeByLabel(
+    Array.isArray(existingTasks) ? existingTasks : [],
+    newTasks,
+    (item) => isStaleIosPackageTask(item.label, iosProjectLabels)
+  ), mergedDebug = mergeByLabel(Array.isArray(existingDebug) ? existingDebug : [], newDebug);
   return await fs4.writeFile(tasksPath, JSON.stringify(mergedTasks, null, 2) + `
 `, "utf8"), await fs4.writeFile(debugPath, JSON.stringify(mergedDebug, null, 2) + `
 `, "utf8"), {
@@ -779,9 +1015,9 @@ async function findCompileCommandsFiles(buildRoot) {
       if (entry.isDirectory())
         queue.push(fullPath);
       else if (entry.isFile() && entry.name === "compile_commands.json") {
-        let stat6 = await fs4.stat(fullPath).catch(() => {
+        let stat7 = await fs4.stat(fullPath).catch(() => {
         });
-        stat6 && found.push({ file: fullPath, mtimeMs: stat6.mtimeMs });
+        stat7 && found.push({ file: fullPath, mtimeMs: stat7.mtimeMs });
       }
     }
   }
@@ -880,11 +1116,11 @@ async function createProject(partial, sdkSettings = {}) {
   });
   if (input.kind === "library" && input.buildSystem === "cmake" && input.platforms.includes("web")) {
     let webSources = path6.join(destination, "platform", "web", "src");
-    await fs5.stat(webSources).then((stat6) => stat6.isDirectory(), () => !1) || (await fs5.mkdir(webSources, { recursive: !0 }), await fs5.writeFile(path6.join(webSources, ".gitkeep"), "", "utf8"));
+    await fs5.stat(webSources).then((stat7) => stat7.isDirectory(), () => !1) || (await fs5.mkdir(webSources, { recursive: !0 }), await fs5.writeFile(path6.join(webSources, ".gitkeep"), "", "utf8"));
   }
   let tasksPath, debugPath, discovered = await discoverProjects([destination]);
   if (discovered.length) {
-    let configs = await writeZedWorkspaceConfigs(destination, discovered, sdk);
+    let configs = await writeZedWorkspaceConfigs(destination, discovered, sdk, sdkSettings);
     tasksPath = configs.tasksPath, debugPath = configs.debugPath;
   }
   return {
@@ -1132,7 +1368,7 @@ async function findDesktopDebugApp(projectRoot, sdkRoot, target) {
 }
 async function readMobilePlan(file) {
   let plan = JSON.parse(await fs6.readFile(file, "utf8").catch(() => "null"));
-  if (plan?.schema !== 1 || typeof plan.artifact != "string" || !path7.isAbsolute(plan.artifact) || !await fs6.stat(plan.artifact).then((stat6) => stat6.isFile(), () => !1))
+  if (plan?.schema !== 1 || typeof plan.artifact != "string" || !path7.isAbsolute(plan.artifact) || !await fs6.stat(plan.artifact).then((stat7) => stat7.isFile(), () => !1))
     throw new Error(`The mobile Debug build did not produce a valid application plan at ${file}.`);
   return plan;
 }
@@ -1151,7 +1387,7 @@ async function findNdkLldbServer(ndkRoot, abi) {
     let clang = path7.join(prebuilt, host, "lib", "clang");
     for (let version of await fs6.readdir(clang).catch(() => [])) {
       let file = path7.join(clang, version, "lib", "linux", arch, "lldb-server");
-      if (await fs6.stat(file).then((stat6) => stat6.isFile(), () => !1))
+      if (await fs6.stat(file).then((stat7) => stat7.isFile(), () => !1))
         return file;
     }
   }
@@ -2859,7 +3095,7 @@ huxerui::View Render() {
       let [artifact, resources] = (await fs7.readFile(path8.join(directory, "preview.txt"), "utf8")).split(/\r?\n/);
       if (!artifact || !resources)
         throw new Error("Preview build did not emit preview.txt.");
-      let stat6 = await fs7.stat(artifact), fingerprint = `${artifact}:${stat6.size}:${stat6.mtimeMs}:${call}`;
+      let stat7 = await fs7.stat(artifact), fingerprint = `${artifact}:${stat7.size}:${stat7.mtimeMs}:${call}`;
       if (!forceRestart && this.runner && fingerprint === this.lastFingerprint) {
         this.broadcast({ type: "status", message: `Up to date \xB7 ${this.fn.name}`, clearError: !0 });
         return;
@@ -3055,7 +3291,7 @@ var ResourceIndex = class {
 };
 
 // src/editor/lsp.ts
-var COMMAND_PREVIEW_VIEW = "huxerui.previewView", COMMAND_STOP_PREVIEW = "huxerui.stopPreview", COMMAND_GENERATE_ZED_CONFIGS = "huxerui.generateZedConfigs", COMMAND_EXPORT_COMPILE_COMMANDS = "huxerui.exportCompileCommands", COMMAND_CREATE_PROJECT_WIZARD = "huxerui.createProjectWizard";
+var COMMAND_PREVIEW_VIEW = "huxerui.previewView", COMMAND_STOP_PREVIEW = "huxerui.stopPreview", COMMAND_GENERATE_ZED_CONFIGS = "huxerui.generateZedConfigs", COMMAND_EXPORT_COMPILE_COMMANDS = "huxerui.exportCompileCommands", COMMAND_CREATE_PROJECT_WIZARD = "huxerui.createProjectWizard", COMMAND_INSPECT_IOS_SIGNING = "huxerui.inspectIosSigning", COMMAND_OPEN_IOS_XCODE = "huxerui.openIosXcode";
 function matchResources(items, namespace, kind, identifier) {
   return items.filter((item) => (!namespace || item.namespace === namespace) && item.kind === kind && item.identifier === identifier);
 }
@@ -3115,8 +3351,8 @@ var HuxerLspServer = class {
   }
   applySettings(raw) {
     if (!raw || typeof raw != "object") return;
-    let obj = raw, candidate = obj.huxerui && typeof obj.huxerui == "object" ? obj.huxerui : obj, next = { ...this.settings };
-    typeof candidate.sdk == "string" && (next.sdk = candidate.sdk), typeof candidate.sdkVersion == "string" && (next.sdkVersion = candidate.sdkVersion), Array.isArray(candidate.sdkPaths) && (next.sdkPaths = candidate.sdkPaths.filter((item) => typeof item == "string")), typeof candidate.sourceCheckout == "string" && (next.sourceCheckout = candidate.sourceCheckout), typeof candidate.sourceCli == "string" && (next.sourceCli = candidate.sourceCli), this.settings = next;
+    let obj = raw, candidate = obj.huxerui && typeof obj.huxerui == "object" ? obj.huxerui : obj, next = {};
+    typeof candidate.sdk == "string" && candidate.sdk.trim() && (next.sdk = candidate.sdk), typeof candidate.sdkVersion == "string" && candidate.sdkVersion.trim() && (next.sdkVersion = candidate.sdkVersion), Array.isArray(candidate.sdkPaths) && (next.sdkPaths = candidate.sdkPaths.filter((item) => typeof item == "string")), typeof candidate.sourceCheckout == "string" && candidate.sourceCheckout.trim() && (next.sourceCheckout = candidate.sourceCheckout), typeof candidate.sourceCli == "string" && candidate.sourceCli.trim() && (next.sourceCli = candidate.sourceCli), typeof candidate.iosTeam == "string" && candidate.iosTeam.trim() && (next.iosTeam = candidate.iosTeam), typeof candidate.iosSignIdentity == "string" && candidate.iosSignIdentity.trim() && (next.iosSignIdentity = candidate.iosSignIdentity), typeof candidate.iosProvisioningProfile == "string" && candidate.iosProvisioningProfile.trim() && (next.iosProvisioningProfile = candidate.iosProvisioningProfile), isIosPackageFormat(candidate.iosPackageFormat) && (next.iosPackageFormat = candidate.iosPackageFormat), typeof candidate.iosExportOptions == "string" && candidate.iosExportOptions.trim() && (next.iosExportOptions = candidate.iosExportOptions), this.settings = next;
   }
   async handleRequest(method, params) {
     switch (method) {
@@ -3148,7 +3384,9 @@ var HuxerLspServer = class {
                 COMMAND_STOP_PREVIEW,
                 COMMAND_GENERATE_ZED_CONFIGS,
                 COMMAND_EXPORT_COMPILE_COMMANDS,
-                COMMAND_CREATE_PROJECT_WIZARD
+                COMMAND_CREATE_PROJECT_WIZARD,
+                COMMAND_INSPECT_IOS_SIGNING,
+                COMMAND_OPEN_IOS_XCODE
               ]
             }
           },
@@ -3363,7 +3601,26 @@ var HuxerLspServer = class {
         command: COMMAND_EXPORT_COMPILE_COMMANDS,
         arguments: [project.root]
       }
-    }), actions.push({
+    }), hostTarget === "macos" && project.platforms.includes("ios") && actions.push(
+      {
+        title: "HuxerUI: Inspect iOS Signing (Teams, Certificates & Profiles)",
+        kind: "source",
+        command: {
+          title: "Inspect iOS Signing",
+          command: COMMAND_INSPECT_IOS_SIGNING,
+          arguments: [project.root]
+        }
+      },
+      {
+        title: "HuxerUI: Open iOS Project in Xcode",
+        kind: "source",
+        command: {
+          title: "Open iOS Project in Xcode",
+          command: COMMAND_OPEN_IOS_XCODE,
+          arguments: [project.root]
+        }
+      }
+    ), actions.push({
       title: "HuxerUI: Create New Project (Browser Wizard)",
       kind: "source",
       command: {
@@ -3396,8 +3653,34 @@ var HuxerLspServer = class {
     if (command === COMMAND_GENERATE_ZED_CONFIGS) {
       let workspaceRoot = (typeof args[0] == "string" ? args[0] : this.workspaceRoots[0]) ?? "";
       if (!workspaceRoot) throw new Error("No workspace root available.");
-      let projects = this.projects.filter((p) => path10.resolve(p.workspaceRoot) === path10.resolve(workspaceRoot)), sdk = projects[0] ? await resolveSdk(projects[0].root, this.settings) : void 0, result = await writeZedWorkspaceConfigs(workspaceRoot, projects.length ? projects : this.projects, sdk);
+      let projects = this.projects.filter((p) => path10.resolve(p.workspaceRoot) === path10.resolve(workspaceRoot)), sdk = projects[0] ? await resolveSdk(projects[0].root, this.settings) : void 0, result = await writeZedWorkspaceConfigs(
+        workspaceRoot,
+        projects.length ? projects : this.projects,
+        sdk,
+        this.settings
+      );
       return this.showMessage(`Generated ${result.taskCount} tasks and ${result.debugCount} debug scenarios in .zed/.`), result;
+    }
+    if (command === COMMAND_INSPECT_IOS_SIGNING) {
+      let targetRoot = typeof args[0] == "string" ? args[0] : void 0, project = (targetRoot ? this.projects.find((p) => path10.resolve(p.root) === path10.resolve(targetRoot)) : void 0) ?? this.projects.find((p) => p.platforms.includes("ios")), cwd = project ? project.preview ?? project.root : this.workspaceRoots[0] ?? process.cwd(), sdk = await resolveSdk(project?.root ?? cwd, this.settings);
+      if (!sdk) throw new Error("Could not find a HuxerUI SDK.");
+      let catalog = await discoverIosSigning(sdk, cwd), effectiveBundleId = await readEffectiveBundleId(cwd) ?? catalog.bundleIdentifier, enriched = effectiveBundleId ? { ...catalog, bundleIdentifier: effectiveBundleId } : catalog, summary = formatIosSigningSummary(enriched);
+      return this.logMessage(`iOS signing catalog:
+${JSON.stringify(enriched, null, 2)}`), this.showMessage(summary), enriched;
+    }
+    if (command === COMMAND_OPEN_IOS_XCODE) {
+      let targetRoot = typeof args[0] == "string" ? args[0] : void 0, project = (targetRoot ? this.projects.find((p) => path10.resolve(p.root) === path10.resolve(targetRoot)) : void 0) ?? this.projects.find((p) => p.platforms.includes("ios"));
+      if (!project || !project.platforms.includes("ios"))
+        throw new Error("No HuxerUI iOS project found.");
+      let sdk = await resolveSdk(project.root, this.settings);
+      if (!sdk) throw new Error("Could not find a HuxerUI SDK.");
+      let openArgs = [
+        "open",
+        "ios",
+        ...project.buildSystem === "cmake" ? ["--sdk", sdk.root] : ["--build-system", "mcpp"],
+        ...iosSigningArgs(this.settings, { forPackage: !1 })
+      ];
+      return await sdkCommand(sdk, openArgs, project.preview ?? project.root, 3e4), this.showMessage("Opened iOS project in Xcode."), { opened: !0 };
     }
     if (command === COMMAND_EXPORT_COMPILE_COMMANDS) {
       let targetRoot = typeof args[0] == "string" ? args[0] : void 0, project = (targetRoot ? this.projects.find((p) => path10.resolve(p.root) === path10.resolve(targetRoot)) : void 0) ?? this.projects.find((p) => p.buildSystem === "cmake");
@@ -3422,7 +3705,7 @@ function runLspServer() {
 }
 
 // src/create/mcp.ts
-var path11 = __toESM(require("node:path"));
+var fs10 = __toESM(require("node:fs/promises")), path11 = __toESM(require("node:path"));
 var TOOLS = [
   {
     name: "huxerui_create_project",
@@ -3523,8 +3806,43 @@ var TOOLS = [
     }
   },
   {
+    name: "huxerui_signing",
+    description: "Discover local Apple Developer teams, code-signing certificates, and iOS provisioning profiles via `huxerui signing ios --json` (macOS only).",
+    inputSchema: {
+      type: "object",
+      properties: {
+        projectDir: {
+          type: "string",
+          description: "Optional HuxerUI project directory so profiles are matched against the project bundle identifier."
+        },
+        sdk: {
+          type: "string",
+          description: "Optional explicit HuxerUI SDK path."
+        }
+      }
+    }
+  },
+  {
+    name: "huxerui_set_ios_bundle_id",
+    description: "Set or clear a local PRODUCT_BUNDLE_IDENTIFIER override in platform/ios/Config/Local.xcconfig (gitignored) to avoid com.example.* collisions on physical iOS devices.",
+    inputSchema: {
+      type: "object",
+      required: ["projectDir", "bundleId"],
+      properties: {
+        projectDir: {
+          type: "string",
+          description: "Absolute path to the HuxerUI project directory."
+        },
+        bundleId: {
+          type: "string",
+          description: "Reverse-domain Bundle ID (e.g. com.yourname.myapp), or empty string to reset to Base.xcconfig."
+        }
+      }
+    }
+  },
+  {
     name: "huxerui_generate_zed_configs",
-    description: "Discover HuxerUI projects in a workspace and generate/update .zed/tasks.json and .zed/debug.json.",
+    description: "Discover HuxerUI projects in a workspace and generate/update .zed/tasks.json and .zed/debug.json, optionally embedding iOS signing and packaging flags.",
     inputSchema: {
       type: "object",
       required: ["workspaceDir"],
@@ -3536,6 +3854,27 @@ var TOOLS = [
         sdk: {
           type: "string",
           description: "Optional explicit HuxerUI SDK path."
+        },
+        iosTeam: {
+          type: "string",
+          description: "Optional Apple Developer team ID (--team) for generated iOS tasks."
+        },
+        iosSignIdentity: {
+          type: "string",
+          description: "Optional iOS signing certificate name or SHA-1 (--sign-identity) for manual signing (requires iosProvisioningProfile)."
+        },
+        iosProvisioningProfile: {
+          type: "string",
+          description: "Optional iOS provisioning profile name or UUID (--provisioning-profile) for manual signing."
+        },
+        iosPackageFormat: {
+          type: "string",
+          enum: [...iosPackageFormats],
+          description: "Optional iOS package format (--format) for the generated device/archive package task."
+        },
+        iosExportOptions: {
+          type: "string",
+          description: "Optional ExportOptions.plist path (--export-options) for generated iOS .ipa package tasks."
         }
       }
     }
@@ -3548,7 +3887,12 @@ var TOOLS = [
       sdk: env.HUXERUI_ZED_SDK || void 0,
       sdkVersion: env.HUXERUI_ZED_SDK_VERSION || void 0,
       sourceCheckout: env.HUXERUI_ZED_SOURCE_CHECKOUT || void 0,
-      sourceCli: env.HUXERUI_ZED_SOURCE_CLI || void 0
+      sourceCli: env.HUXERUI_ZED_SOURCE_CLI || void 0,
+      iosTeam: env.HUXERUI_ZED_IOS_TEAM || void 0,
+      iosSignIdentity: env.HUXERUI_ZED_IOS_SIGN_IDENTITY || void 0,
+      iosProvisioningProfile: env.HUXERUI_ZED_IOS_PROVISIONING_PROFILE || void 0,
+      iosPackageFormat: isIosPackageFormat(env.HUXERUI_ZED_IOS_PACKAGE_FORMAT) ? env.HUXERUI_ZED_IOS_PACKAGE_FORMAT : void 0,
+      iosExportOptions: env.HUXERUI_ZED_IOS_EXPORT_OPTIONS || void 0
     }, this.extensionWorkDir = env.HUXERUI_ZED_WORKDIR ? realpathOrSame(env.HUXERUI_ZED_WORKDIR) : void 0;
   }
   defaultSettings;
@@ -3637,6 +3981,35 @@ var TOOLS = [
         let devices = await readyDevices(sdk, projectDir, args.target);
         return { content: [{ type: "text", text: JSON.stringify(devices, null, 2) }] };
       }
+      if (name === "huxerui_signing") {
+        let projectDir = typeof args.projectDir == "string" && args.projectDir.trim() ? path11.resolve(args.projectDir) : this.defaultCwd, projects = await discoverProjects([projectDir]).catch(() => []), targetProject = projects.find((p) => p.platforms.includes("ios")) ?? projects[0], appDir = targetProject ? targetProject.preview ?? targetProject.root : projectDir, sdk = await resolveSdk(targetProject?.root ?? projectDir, settings);
+        if (!sdk) throw new Error("Could not find a HuxerUI SDK.");
+        let catalog = await discoverIosSigning(sdk, appDir), effectiveBundleId = await readEffectiveBundleId(appDir) ?? catalog.bundleIdentifier, enriched = effectiveBundleId ? { ...catalog, bundleIdentifier: effectiveBundleId } : catalog, payload = isPlaceholderBundleId(effectiveBundleId) ? {
+          ...enriched,
+          placeholderBundleId: !0,
+          suggestedBundleId: suggestUniqueBundleId(effectiveBundleId, catalog.teams[0]?.id)
+        } : enriched;
+        return { content: [{ type: "text", text: JSON.stringify(payload, null, 2) }] };
+      }
+      if (name === "huxerui_set_ios_bundle_id") {
+        let rawDir = typeof args.projectDir == "string" ? args.projectDir.trim() : "";
+        if (!rawDir || !path11.isAbsolute(rawDir))
+          throw new Error("Specify projectDir as an absolute directory path.");
+        if (typeof args.bundleId != "string")
+          throw new Error("Specify bundleId as a string (or an empty string to reset Local.xcconfig).");
+        let projectDir = path11.resolve(rawDir);
+        this.assertNotExtensionWorkDir(projectDir, "projectDir");
+        let projects = await discoverProjects([projectDir]).catch(() => []), targetProject = projects.find((p) => p.platforms.includes("ios")) ?? projects[0], appDir = targetProject ? targetProject.preview ?? targetProject.root : projectDir, iosDir = path11.join(appDir, "platform", "ios");
+        if (!await fs10.stat(iosDir).then((stat7) => stat7.isDirectory()).catch(() => !1))
+          throw new Error(`No iOS platform directory found under ${appDir}.`);
+        let rawBundleId = args.bundleId.trim(), baseBundleId = await readBaseBundleId(appDir), toWrite = rawBundleId && rawBundleId !== baseBundleId ? rawBundleId : "", xcconfigPath = await writeLocalBundleId(appDir, toWrite);
+        return {
+          content: [{
+            type: "text",
+            text: JSON.stringify({ xcconfigPath, bundleId: toWrite || null }, null, 2)
+          }]
+        };
+      }
       if (name === "huxerui_generate_zed_configs") {
         let rawWorkspace = typeof args.workspaceDir == "string" ? args.workspaceDir.trim() : "";
         if (!rawWorkspace || !path11.isAbsolute(rawWorkspace))
@@ -3646,7 +4019,26 @@ var TOOLS = [
         let projects = await discoverProjects([workspaceDir]);
         if (!projects.length)
           throw new Error(`No HuxerUI projects found under ${workspaceDir}.`);
-        let sdk = await resolveSdk(projects[0].root, settings), result = await writeZedWorkspaceConfigs(workspaceDir, projects, sdk);
+        let iosPackageFormatOverride;
+        if (args.iosPackageFormat !== void 0) {
+          if (typeof args.iosPackageFormat != "string")
+            throw new Error("iosPackageFormat must be a string.");
+          let trimmedFormat = args.iosPackageFormat.trim();
+          if (!trimmedFormat)
+            iosPackageFormatOverride = { iosPackageFormat: void 0 };
+          else if (isIosPackageFormat(trimmedFormat))
+            iosPackageFormatOverride = { iosPackageFormat: trimmedFormat };
+          else
+            throw new Error(`Unsupported iosPackageFormat "${trimmedFormat}".`);
+        }
+        let taskSettings = {
+          ...settings,
+          ...typeof args.iosTeam == "string" ? { iosTeam: args.iosTeam.trim() || void 0 } : {},
+          ...typeof args.iosSignIdentity == "string" ? { iosSignIdentity: args.iosSignIdentity.trim() || void 0 } : {},
+          ...typeof args.iosProvisioningProfile == "string" ? { iosProvisioningProfile: args.iosProvisioningProfile.trim() || void 0 } : {},
+          ...iosPackageFormatOverride ?? {},
+          ...typeof args.iosExportOptions == "string" ? { iosExportOptions: args.iosExportOptions.trim() || void 0 } : {}
+        }, sdk = await resolveSdk(projects[0].root, taskSettings), result = await writeZedWorkspaceConfigs(workspaceDir, projects, sdk, taskSettings);
         return { content: [{ type: "text", text: JSON.stringify(result, null, 2) }] };
       }
       throw new Error(`Unknown HuxerUI MCP tool: ${name}`);

@@ -36,9 +36,9 @@ export function sdkEnvironment(sdk: Sdk): NodeJS.ProcessEnv {
   };
 }
 
-export async function sdkCommand(sdk: Sdk, args: string[], cwd: string): Promise<string> {
+export async function sdkCommand(sdk: Sdk, args: string[], cwd: string, timeout = 15_000): Promise<string> {
   const { stdout } = await execFileAsync(sdk.cli, args, {
-    cwd, env: sdkEnvironment(sdk), timeout: 15_000, windowsHide: true,
+    cwd, env: sdkEnvironment(sdk), timeout, windowsHide: true,
   });
   return stdout;
 }

@@ -15,6 +15,25 @@ export const targetAbis: Record<MobileTarget, readonly string[]> = {
   ios: ['arm64', 'x86_64'],
 };
 
+export const linuxPackageFormats = ['appimage', 'deb', 'rpm'] as const;
+export type LinuxPackageFormat = typeof linuxPackageFormats[number];
+
+export const iosIpaFormats = ['development', 'ad-hoc', 'app-store', 'enterprise'] as const;
+export type IosIpaFormat = typeof iosIpaFormats[number];
+
+export const iosPackageFormats = [...iosIpaFormats, 'xcarchive', 'simulator'] as const;
+export type IosPackageFormat = typeof iosPackageFormats[number];
+
+export type PackageFormat = LinuxPackageFormat | IosPackageFormat;
+
+export interface IosSigningSettings {
+  iosTeam?: string;
+  iosSignIdentity?: string;
+  iosProvisioningProfile?: string;
+  iosPackageFormat?: IosPackageFormat;
+  iosExportOptions?: string;
+}
+
 export interface Sdk {
   root: string;
   cli: string;
@@ -23,12 +42,47 @@ export interface Sdk {
   externalCli?: true;
 }
 
-export interface SdkSettings {
+export interface SdkSettings extends IosSigningSettings {
   sdk?: string;
   sdkVersion?: string;
   sdkPaths?: string[];
   sourceCheckout?: string;
   sourceCli?: string;
+}
+
+export interface IosSigningTeam {
+  id: string;
+  name: string;
+  type?: string;
+  freeProvisioning: boolean;
+}
+
+export interface IosSigningCertificate {
+  sha1: string;
+  name: string;
+  teamId?: string;
+  teamName?: string;
+  expires?: string;
+}
+
+export interface IosProvisioningProfile {
+  uuid: string;
+  name: string;
+  teamId: string;
+  teamName: string;
+  bundleIdPattern: string;
+  exportMethod: string;
+  expires: string;
+  xcodeManaged: boolean;
+  matchesProject?: boolean;
+  expired: boolean;
+}
+
+export interface IosSigningCatalog {
+  bundleIdentifier?: string;
+  teams: IosSigningTeam[];
+  certificates: IosSigningCertificate[];
+  profiles: IosProvisioningProfile[];
 }
 
 export interface Device {
@@ -308,4 +362,280 @@ export async function readyDevices(sdk: Sdk, projectRoot: string, target: Mobile
     }
     return device;
   }));
+}
+
+export function isLinuxPackageFormat(value: unknown): value is LinuxPackageFormat {
+  return typeof value === 'string' && (linuxPackageFormats as readonly string[]).includes(value);
+}
+
+export function isIosIpaFormat(value: unknown): value is IosIpaFormat {
+  return typeof value === 'string' && (iosIpaFormats as readonly string[]).includes(value);
+}
+
+export function isIosPackageFormat(value: unknown): value is IosPackageFormat {
+  return typeof value === 'string' && (iosPackageFormats as readonly string[]).includes(value);
+}
+
+export function isExpiredDate(value?: string, now = Date.now()): boolean {
+  if (!value) return false;
+  const timestamp = Date.parse(value);
+  return Number.isFinite(timestamp) && timestamp < now;
+}
+
+export function parseIosSigningCatalog(json: string, now = Date.now()): IosSigningCatalog {
+  const parsed = JSON.parse(json) as {
+    schema?: unknown;
+    platform?: unknown;
+    bundleIdentifier?: unknown;
+    teams?: unknown;
+    certificates?: unknown;
+    profiles?: unknown;
+  };
+  if (
+    parsed?.schema !== 1 ||
+    parsed.platform !== 'ios' ||
+    !Array.isArray(parsed.teams) ||
+    !Array.isArray(parsed.certificates) ||
+    !Array.isArray(parsed.profiles)
+  ) {
+    throw new Error('The HuxerUI CLI returned an invalid iOS signing catalog.');
+  }
+
+  const teams: IosSigningTeam[] = [];
+  for (const entry of parsed.teams) {
+    if (!entry || typeof entry !== 'object') continue;
+    const raw = entry as Record<string, unknown>;
+    if (typeof raw.id !== 'string' || !raw.id) continue;
+    teams.push({
+      id: raw.id,
+      name: typeof raw.name === 'string' ? raw.name : '',
+      type: typeof raw.type === 'string' && raw.type ? raw.type : undefined,
+      freeProvisioning: raw.freeProvisioning === true,
+    });
+  }
+
+  const certificates: IosSigningCertificate[] = [];
+  for (const entry of parsed.certificates) {
+    if (!entry || typeof entry !== 'object') continue;
+    const raw = entry as Record<string, unknown>;
+    if (typeof raw.sha1 !== 'string' || !raw.sha1 || typeof raw.name !== 'string') continue;
+    certificates.push({
+      sha1: raw.sha1,
+      name: raw.name,
+      teamId: typeof raw.teamId === 'string' && raw.teamId ? raw.teamId : undefined,
+      teamName: typeof raw.teamName === 'string' && raw.teamName ? raw.teamName : undefined,
+      expires: typeof raw.expires === 'string' && raw.expires ? raw.expires : undefined,
+    });
+  }
+
+  const profiles: IosProvisioningProfile[] = [];
+  for (const entry of parsed.profiles) {
+    if (!entry || typeof entry !== 'object') continue;
+    const raw = entry as Record<string, unknown>;
+    if (typeof raw.uuid !== 'string' || !raw.uuid || typeof raw.name !== 'string') continue;
+    const expires = typeof raw.expires === 'string' ? raw.expires : '';
+    profiles.push({
+      uuid: raw.uuid,
+      name: raw.name,
+      teamId: typeof raw.teamId === 'string' ? raw.teamId : '',
+      teamName: typeof raw.teamName === 'string' ? raw.teamName : '',
+      bundleIdPattern: typeof raw.bundleIdPattern === 'string' ? raw.bundleIdPattern : '',
+      exportMethod: typeof raw.exportMethod === 'string' ? raw.exportMethod : '',
+      expires,
+      xcodeManaged: raw.xcodeManaged === true,
+      matchesProject: typeof raw.matchesProject === 'boolean' ? raw.matchesProject : undefined,
+      expired: isExpiredDate(expires, now),
+    });
+  }
+
+  profiles.sort((a, b) => {
+    if (a.expired !== b.expired) return a.expired ? 1 : -1;
+    const aMatch = a.matchesProject === true ? 1 : 0;
+    const bMatch = b.matchesProject === true ? 1 : 0;
+    if (aMatch !== bMatch) return bMatch - aMatch;
+    return a.name.localeCompare(b.name) || a.uuid.localeCompare(b.uuid);
+  });
+
+  return {
+    bundleIdentifier: typeof parsed.bundleIdentifier === 'string' && parsed.bundleIdentifier
+      ? parsed.bundleIdentifier : undefined,
+    teams,
+    certificates,
+    profiles,
+  };
+}
+
+export async function discoverIosSigning(sdk: Sdk, projectRoot: string): Promise<IosSigningCatalog> {
+  const output = await sdkCommand(sdk, ['signing', 'ios', '--json'], projectRoot, 30_000);
+  return parseIosSigningCatalog(output);
+}
+
+export function iosSigningArgs(
+  settings: IosSigningSettings = {},
+  options: { forPackage?: boolean; format?: IosPackageFormat } = {},
+): string[] {
+  const args: string[] = [];
+  const format = options.format ?? (options.forPackage ? settings.iosPackageFormat : undefined);
+  if (options.forPackage && format) {
+    args.push('--format', format);
+    if (format === 'simulator') {
+      return args;
+    }
+  }
+  const team = settings.iosTeam?.trim();
+  const signIdentity = settings.iosSignIdentity?.trim();
+  const provisioningProfile = settings.iosProvisioningProfile?.trim();
+  const exportOptions = settings.iosExportOptions?.trim();
+  if (team) args.push('--team', team);
+  if (provisioningProfile) {
+    if (signIdentity) args.push('--sign-identity', signIdentity);
+    args.push('--provisioning-profile', provisioningProfile);
+  }
+  if (options.forPackage && exportOptions && format !== 'simulator' && format !== 'xcarchive') {
+    args.push('--export-options', exportOptions);
+  }
+  return args;
+}
+
+export function formatIosSigningSummary(catalog: IosSigningCatalog): string {
+  const activeProfiles = catalog.profiles.filter(profile => !profile.expired);
+  const matching = activeProfiles.filter(profile => profile.matchesProject);
+  const teams = catalog.teams.map(team => `${team.id}${team.name ? ` (${team.name})` : ''}`).join(', ') || 'none';
+  const placeholderHint = isPlaceholderBundleId(catalog.bundleIdentifier)
+    ? ` | Warning: ${catalog.bundleIdentifier} is usually taken on Apple Developer Portal (suggested: ${suggestUniqueBundleId(catalog.bundleIdentifier, catalog.teams[0]?.id)})`
+    : '';
+  const parts = [
+    catalog.bundleIdentifier ? `Bundle ID: ${catalog.bundleIdentifier}` : '',
+    `Teams (${catalog.teams.length}): ${teams}`,
+    `Certificates: ${catalog.certificates.length}`,
+    `Profiles: ${activeProfiles.length} active${matching.length ? ` (${matching.length} matching project)` : ''}`,
+  ].filter(Boolean);
+  return parts.join(' | ') + placeholderHint;
+}
+
+const bundleIdPattern = /^[A-Za-z][A-Za-z0-9-]*(?:\.[A-Za-z0-9-]+)+$/;
+const genericUsernames = new Set([
+  'root', 'admin', 'administrator', 'user', 'runner', 'runneradmin', 'default', 'mac', 'macos', 'apple',
+]);
+
+export function isValidBundleId(value: string): boolean {
+  return bundleIdPattern.test(value.trim());
+}
+
+export function isPlaceholderBundleId(value?: string): boolean {
+  if (!value) return false;
+  const lower = value.trim().toLowerCase();
+  return lower.startsWith('com.example.') || lower.startsWith('org.example.');
+}
+
+export function suggestUniqueBundleId(currentBundleId?: string, teamId?: string, username?: string): string {
+  let suffix = 'myapp';
+  if (currentBundleId?.trim()) {
+    const trimmed = currentBundleId.trim();
+    const dot = trimmed.lastIndexOf('.');
+    const tail = (dot >= 0 ? trimmed.slice(dot + 1) : trimmed).toLowerCase().replace(/[^a-z0-9-]/g, '');
+    if (tail && /^[a-z]/.test(tail)) suffix = tail;
+  }
+  const rawUser = username ?? (() => {
+    try {
+      return os.userInfo().username;
+    } catch {
+      return process.env.USER ?? '';
+    }
+  })();
+  const cleanUser = rawUser.toLowerCase().replace(/[^a-z0-9]/g, '');
+  if (cleanUser && /^[a-z]/.test(cleanUser) && !genericUsernames.has(cleanUser)) {
+    return `com.${cleanUser}.${suffix}`;
+  }
+  const cleanTeam = (teamId ?? '').toLowerCase().replace(/[^a-z0-9]/g, '');
+  if (cleanTeam) {
+    return `com.dev${cleanTeam}.${suffix}`;
+  }
+  return `com.local.${suffix}`;
+}
+
+function isUsableSigningValue(value?: string): value is string {
+  return Boolean(value && value.trim() && value.trim() !== 'YOUR_TEAM_ID' && !value.trim().startsWith('$('));
+}
+
+function isXcconfigAssignment(rawLine: string, key: string): boolean {
+  const comment = rawLine.indexOf('//');
+  const line = (comment >= 0 ? rawLine.slice(0, comment) : rawLine).trim();
+  if (!line || line.startsWith('#')) return false;
+  const eq = line.indexOf('=');
+  if (eq < 0) return false;
+  const lhsRaw = line.slice(0, eq).trim();
+  const bracket = lhsRaw.indexOf('[');
+  const lhs = (bracket >= 0 ? lhsRaw.slice(0, bracket) : lhsRaw).trim();
+  return lhs === key;
+}
+
+async function readXcconfigValue(file: string, key: string): Promise<string | undefined> {
+  const content = await fs.readFile(file, 'utf8').catch(() => undefined);
+  if (content === undefined) return undefined;
+  let found: string | undefined;
+  for (const rawLine of content.split(/\r?\n/)) {
+    const comment = rawLine.indexOf('//');
+    const line = (comment >= 0 ? rawLine.slice(0, comment) : rawLine).trim();
+    if (!line || line.startsWith('#')) continue;
+    const eq = line.indexOf('=');
+    if (eq < 0) continue;
+    const lhsRaw = line.slice(0, eq).trim();
+    const bracket = lhsRaw.indexOf('[');
+    const lhs = (bracket >= 0 ? lhsRaw.slice(0, bracket) : lhsRaw).trim();
+    if (lhs !== key) continue;
+    let rhs = line.slice(eq + 1).trim();
+    if (rhs.length >= 2 && rhs.startsWith('"') && rhs.endsWith('"')) {
+      rhs = rhs.slice(1, -1).trim();
+    }
+    found = rhs;
+  }
+  return found;
+}
+
+export async function readLocalBundleId(appRoot: string): Promise<string | undefined> {
+  const value = await readXcconfigValue(path.join(appRoot, 'platform', 'ios', 'Config', 'Local.xcconfig'), 'PRODUCT_BUNDLE_IDENTIFIER');
+  return isUsableSigningValue(value) ? value.trim() : undefined;
+}
+
+export async function readBaseBundleId(appRoot: string): Promise<string | undefined> {
+  const value = await readXcconfigValue(path.join(appRoot, 'platform', 'ios', 'Config', 'Base.xcconfig'), 'PRODUCT_BUNDLE_IDENTIFIER');
+  return isUsableSigningValue(value) ? value.trim() : undefined;
+}
+
+export async function readEffectiveBundleId(appRoot: string): Promise<string | undefined> {
+  return (await readLocalBundleId(appRoot)) ?? (await readBaseBundleId(appRoot));
+}
+
+export async function writeLocalBundleId(appRoot: string, bundleId: string): Promise<string> {
+  const cleaned = bundleId.trim();
+  if (cleaned && !isValidBundleId(cleaned)) {
+    throw new Error('Bundle ID must be a reverse-domain identifier (for example com.yourname.myapp).');
+  }
+  const file = path.join(appRoot, 'platform', 'ios', 'Config', 'Local.xcconfig');
+  const existing = await fs.readFile(file, 'utf8').catch(() => undefined);
+  const lines = existing !== undefined ? existing.split(/\r?\n/) : [];
+  if (lines.length && lines[lines.length - 1] === '') lines.pop();
+  let replaced = false;
+  const output: string[] = [];
+  for (const line of lines) {
+    if (isXcconfigAssignment(line, 'PRODUCT_BUNDLE_IDENTIFIER')) {
+      if (cleaned && !replaced) {
+        output.push(`PRODUCT_BUNDLE_IDENTIFIER = ${cleaned}`);
+        replaced = true;
+      }
+    } else {
+      output.push(line);
+    }
+  }
+  if (cleaned && !replaced) {
+    output.push(`PRODUCT_BUNDLE_IDENTIFIER = ${cleaned}`);
+  }
+  if (output.every(line => !line.trim())) {
+    await fs.rm(file, { force: true });
+    return file;
+  }
+  await fs.mkdir(path.dirname(file), { recursive: true });
+  await fs.writeFile(file, output.join('\n') + '\n', 'utf8');
+  return file;
 }

@@ -1,7 +1,21 @@
+import * as fs from 'node:fs/promises';
 import * as path from 'node:path';
 import { createProject } from './create';
 import { BuildSystem, discoverProjects, hostTarget, isMobile, isTarget, Target, targets } from '../core/projects';
-import { readyDevices, resolveSdk, sdkCommand, SdkSettings } from '../core/sdk';
+import {
+  discoverIosSigning,
+  iosPackageFormats,
+  isIosPackageFormat,
+  isPlaceholderBundleId,
+  readBaseBundleId,
+  readEffectiveBundleId,
+  readyDevices,
+  resolveSdk,
+  sdkCommand,
+  SdkSettings,
+  suggestUniqueBundleId,
+  writeLocalBundleId,
+} from '../core/sdk';
 import { isSameOrInside, realpathOrSame } from '../core/util';
 import { writeZedWorkspaceConfigs } from '../editor/tasks';
 
@@ -112,8 +126,43 @@ const TOOLS = [
     },
   },
   {
+    name: 'huxerui_signing',
+    description: 'Discover local Apple Developer teams, code-signing certificates, and iOS provisioning profiles via `huxerui signing ios --json` (macOS only).',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        projectDir: {
+          type: 'string',
+          description: 'Optional HuxerUI project directory so profiles are matched against the project bundle identifier.',
+        },
+        sdk: {
+          type: 'string',
+          description: 'Optional explicit HuxerUI SDK path.',
+        },
+      },
+    },
+  },
+  {
+    name: 'huxerui_set_ios_bundle_id',
+    description: 'Set or clear a local PRODUCT_BUNDLE_IDENTIFIER override in platform/ios/Config/Local.xcconfig (gitignored) to avoid com.example.* collisions on physical iOS devices.',
+    inputSchema: {
+      type: 'object',
+      required: ['projectDir', 'bundleId'],
+      properties: {
+        projectDir: {
+          type: 'string',
+          description: 'Absolute path to the HuxerUI project directory.',
+        },
+        bundleId: {
+          type: 'string',
+          description: 'Reverse-domain Bundle ID (e.g. com.yourname.myapp), or empty string to reset to Base.xcconfig.',
+        },
+      },
+    },
+  },
+  {
     name: 'huxerui_generate_zed_configs',
-    description: 'Discover HuxerUI projects in a workspace and generate/update .zed/tasks.json and .zed/debug.json.',
+    description: 'Discover HuxerUI projects in a workspace and generate/update .zed/tasks.json and .zed/debug.json, optionally embedding iOS signing and packaging flags.',
     inputSchema: {
       type: 'object',
       required: ['workspaceDir'],
@@ -125,6 +174,27 @@ const TOOLS = [
         sdk: {
           type: 'string',
           description: 'Optional explicit HuxerUI SDK path.',
+        },
+        iosTeam: {
+          type: 'string',
+          description: 'Optional Apple Developer team ID (--team) for generated iOS tasks.',
+        },
+        iosSignIdentity: {
+          type: 'string',
+          description: 'Optional iOS signing certificate name or SHA-1 (--sign-identity) for manual signing (requires iosProvisioningProfile).',
+        },
+        iosProvisioningProfile: {
+          type: 'string',
+          description: 'Optional iOS provisioning profile name or UUID (--provisioning-profile) for manual signing.',
+        },
+        iosPackageFormat: {
+          type: 'string',
+          enum: [...iosPackageFormats],
+          description: 'Optional iOS package format (--format) for the generated device/archive package task.',
+        },
+        iosExportOptions: {
+          type: 'string',
+          description: 'Optional ExportOptions.plist path (--export-options) for generated iOS .ipa package tasks.',
         },
       },
     },
@@ -145,6 +215,12 @@ export class HuxerMcpServer {
       sdkVersion: env.HUXERUI_ZED_SDK_VERSION || undefined,
       sourceCheckout: env.HUXERUI_ZED_SOURCE_CHECKOUT || undefined,
       sourceCli: env.HUXERUI_ZED_SOURCE_CLI || undefined,
+      iosTeam: env.HUXERUI_ZED_IOS_TEAM || undefined,
+      iosSignIdentity: env.HUXERUI_ZED_IOS_SIGN_IDENTITY || undefined,
+      iosProvisioningProfile: env.HUXERUI_ZED_IOS_PROVISIONING_PROFILE || undefined,
+      iosPackageFormat: isIosPackageFormat(env.HUXERUI_ZED_IOS_PACKAGE_FORMAT)
+        ? env.HUXERUI_ZED_IOS_PACKAGE_FORMAT : undefined,
+      iosExportOptions: env.HUXERUI_ZED_IOS_EXPORT_OPTIONS || undefined,
     };
     this.extensionWorkDir = env.HUXERUI_ZED_WORKDIR ? realpathOrSame(env.HUXERUI_ZED_WORKDIR) : undefined;
   }
@@ -265,6 +341,59 @@ export class HuxerMcpServer {
         return { content: [{ type: 'text', text: JSON.stringify(devices, null, 2) }] };
       }
 
+      if (name === 'huxerui_signing') {
+        const projectDir = typeof args.projectDir === 'string' && args.projectDir.trim()
+          ? path.resolve(args.projectDir)
+          : this.defaultCwd;
+        const projects = await discoverProjects([projectDir]).catch(() => []);
+        const targetProject = projects.find(p => p.platforms.includes('ios')) ?? projects[0];
+        const appDir = targetProject ? (targetProject.preview ?? targetProject.root) : projectDir;
+        const sdk = await resolveSdk(targetProject?.root ?? projectDir, settings);
+        if (!sdk) throw new Error('Could not find a HuxerUI SDK.');
+        const catalog = await discoverIosSigning(sdk, appDir);
+        const effectiveBundleId = (await readEffectiveBundleId(appDir)) ?? catalog.bundleIdentifier;
+        const enriched = effectiveBundleId ? { ...catalog, bundleIdentifier: effectiveBundleId } : catalog;
+        const placeholderBundleId = isPlaceholderBundleId(effectiveBundleId);
+        const payload = placeholderBundleId
+          ? {
+              ...enriched,
+              placeholderBundleId: true,
+              suggestedBundleId: suggestUniqueBundleId(effectiveBundleId, catalog.teams[0]?.id),
+            }
+          : enriched;
+        return { content: [{ type: 'text', text: JSON.stringify(payload, null, 2) }] };
+      }
+
+      if (name === 'huxerui_set_ios_bundle_id') {
+        const rawDir = typeof args.projectDir === 'string' ? args.projectDir.trim() : '';
+        if (!rawDir || !path.isAbsolute(rawDir)) {
+          throw new Error('Specify projectDir as an absolute directory path.');
+        }
+        if (typeof args.bundleId !== 'string') {
+          throw new Error('Specify bundleId as a string (or an empty string to reset Local.xcconfig).');
+        }
+        const projectDir = path.resolve(rawDir);
+        this.assertNotExtensionWorkDir(projectDir, 'projectDir');
+        const projects = await discoverProjects([projectDir]).catch(() => []);
+        const targetProject = projects.find(p => p.platforms.includes('ios')) ?? projects[0];
+        const appDir = targetProject ? (targetProject.preview ?? targetProject.root) : projectDir;
+        const iosDir = path.join(appDir, 'platform', 'ios');
+        const hasIos = await fs.stat(iosDir).then(stat => stat.isDirectory()).catch(() => false);
+        if (!hasIos) {
+          throw new Error(`No iOS platform directory found under ${appDir}.`);
+        }
+        const rawBundleId = args.bundleId.trim();
+        const baseBundleId = await readBaseBundleId(appDir);
+        const toWrite = rawBundleId && rawBundleId !== baseBundleId ? rawBundleId : '';
+        const xcconfigPath = await writeLocalBundleId(appDir, toWrite);
+        return {
+          content: [{
+            type: 'text',
+            text: JSON.stringify({ xcconfigPath, bundleId: toWrite || null }, null, 2),
+          }],
+        };
+      }
+
       if (name === 'huxerui_generate_zed_configs') {
         const rawWorkspace = typeof args.workspaceDir === 'string' ? args.workspaceDir.trim() : '';
         if (!rawWorkspace || !path.isAbsolute(rawWorkspace)) {
@@ -276,8 +405,32 @@ export class HuxerMcpServer {
         if (!projects.length) {
           throw new Error(`No HuxerUI projects found under ${workspaceDir}.`);
         }
-        const sdk = await resolveSdk(projects[0].root, settings);
-        const result = await writeZedWorkspaceConfigs(workspaceDir, projects, sdk);
+        let iosPackageFormatOverride: { iosPackageFormat: SdkSettings['iosPackageFormat'] } | undefined;
+        if (args.iosPackageFormat !== undefined) {
+          if (typeof args.iosPackageFormat !== 'string') {
+            throw new Error('iosPackageFormat must be a string.');
+          }
+          const trimmedFormat = args.iosPackageFormat.trim();
+          if (!trimmedFormat) {
+            iosPackageFormatOverride = { iosPackageFormat: undefined };
+          } else if (isIosPackageFormat(trimmedFormat)) {
+            iosPackageFormatOverride = { iosPackageFormat: trimmedFormat };
+          } else {
+            throw new Error(`Unsupported iosPackageFormat "${trimmedFormat}".`);
+          }
+        }
+        const taskSettings: SdkSettings = {
+          ...settings,
+          ...(typeof args.iosTeam === 'string' ? { iosTeam: args.iosTeam.trim() || undefined } : {}),
+          ...(typeof args.iosSignIdentity === 'string' ? { iosSignIdentity: args.iosSignIdentity.trim() || undefined } : {}),
+          ...(typeof args.iosProvisioningProfile === 'string'
+            ? { iosProvisioningProfile: args.iosProvisioningProfile.trim() || undefined } : {}),
+          ...(iosPackageFormatOverride ?? {}),
+          ...(typeof args.iosExportOptions === 'string'
+            ? { iosExportOptions: args.iosExportOptions.trim() || undefined } : {}),
+        };
+        const sdk = await resolveSdk(projects[0].root, taskSettings);
+        const result = await writeZedWorkspaceConfigs(workspaceDir, projects, sdk, taskSettings);
         return { content: [{ type: 'text', text: JSON.stringify(result, null, 2) }] };
       }
 

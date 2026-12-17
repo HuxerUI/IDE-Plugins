@@ -139,6 +139,21 @@ impl zed::Extension for HuxerUIExtension {
                 if let Some(cli) = obj.get("sourceCli").and_then(|v| v.as_str()) {
                     env.push(("HUXERUI_ZED_SOURCE_CLI".to_string(), cli.to_string()));
                 }
+                if let Some(team) = obj.get("iosTeam").and_then(|v| v.as_str()) {
+                    env.push(("HUXERUI_ZED_IOS_TEAM".to_string(), team.to_string()));
+                }
+                if let Some(identity) = obj.get("iosSignIdentity").and_then(|v| v.as_str()) {
+                    env.push(("HUXERUI_ZED_IOS_SIGN_IDENTITY".to_string(), identity.to_string()));
+                }
+                if let Some(profile) = obj.get("iosProvisioningProfile").and_then(|v| v.as_str()) {
+                    env.push(("HUXERUI_ZED_IOS_PROVISIONING_PROFILE".to_string(), profile.to_string()));
+                }
+                if let Some(format) = obj.get("iosPackageFormat").and_then(|v| v.as_str()) {
+                    env.push(("HUXERUI_ZED_IOS_PACKAGE_FORMAT".to_string(), format.to_string()));
+                }
+                if let Some(export_options) = obj.get("iosExportOptions").and_then(|v| v.as_str()) {
+                    env.push(("HUXERUI_ZED_IOS_EXPORT_OPTIONS".to_string(), export_options.to_string()));
+                }
             }
         }
         Ok(zed::Command {
@@ -157,14 +172,19 @@ impl zed::Extension for HuxerUIExtension {
             return Ok(None);
         }
         Ok(Some(zed::ContextServerConfiguration {
-            installation_instructions: "Exposes HuxerUI project creation (`huxerui_create_project`), toolchain diagnostics (`huxerui_doctor`), device discovery (`huxerui_devices`), and `.zed/` task/debug generation to Zed's Agent Panel. Optionally set `sdk` to override auto-discovered HuxerUI SDK paths.".to_string(),
+            installation_instructions: "Exposes HuxerUI project creation (`huxerui_create_project`), toolchain diagnostics (`huxerui_doctor`), device discovery (`huxerui_devices`), iOS signing discovery (`huxerui_signing`), local iOS Bundle ID overrides (`huxerui_set_ios_bundle_id`), and `.zed/` task/debug generation to Zed's Agent Panel. Optionally set `sdk` or default iOS signing options.".to_string(),
             settings_schema: serde_json::json!({
                 "type": "object",
                 "properties": {
                     "sdk": { "type": "string", "description": "Optional path to an installed HuxerUI SDK or source checkout." },
                     "sdkVersion": { "type": "string", "description": "Optional exact released SDK version." },
                     "sourceCheckout": { "type": "string", "description": "Optional HuxerUI source checkout path." },
-                    "sourceCli": { "type": "string", "description": "Optional CLI built outside the checkout." }
+                    "sourceCli": { "type": "string", "description": "Optional CLI built outside the checkout." },
+                    "iosTeam": { "type": "string", "description": "Optional Apple Developer team ID (--team) for iOS tasks." },
+                    "iosSignIdentity": { "type": "string", "description": "Optional iOS signing certificate name or SHA-1 (--sign-identity). Requires iosProvisioningProfile (manual signing)." },
+                    "iosProvisioningProfile": { "type": "string", "description": "Optional iOS provisioning profile name or UUID (--provisioning-profile)." },
+                    "iosPackageFormat": { "type": "string", "enum": ["development", "ad-hoc", "app-store", "enterprise", "xcarchive", "simulator"], "description": "Optional iOS package format (--format)." },
+                    "iosExportOptions": { "type": "string", "description": "Optional ExportOptions.plist path (--export-options) for iOS .ipa packaging." }
                 }
             }).to_string(),
             default_settings: "{\n  \"sdk\": \"\"\n}".to_string(),

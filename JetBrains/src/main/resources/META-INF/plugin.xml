@@ -57,10 +57,15 @@
                 class="org.huxerui.jetbrains.sdk.InstallSdkAction"
                 text="Install HuxerUI SDK..."
                 description="Download and install the latest HuxerUI SDK from GitHub Releases"/>
+        <action id="HuxerUI.IosSigning"
+                class="org.huxerui.jetbrains.cli.HuxerUIIosSigningAction"
+                text="iOS Code Signing..."
+                description="Configure Apple Developer team, signing certificate, and provisioning profile for iOS"/>
         <group id="HuxerUI.Tools" text="HuxerUI" popup="true">
             <reference ref="HuxerUI.InstallSdk"/>
             <group id="HuxerUI.SDKs" class="org.huxerui.jetbrains.sdk.HuxerUISdkActionGroup" text="SDK"/>
             <group id="HuxerUI.Toolchain" class="org.huxerui.jetbrains.cli.HuxerUIToolchainActions" text="Toolchain"/>
+            <reference ref="HuxerUI.IosSigning"/>
             <add-to-group group-id="ToolsMenu" anchor="last"/>
         </group>
         <group id="HuxerUI.DeviceSelector" class="org.huxerui.jetbrains.run.DeviceSelectorAction"

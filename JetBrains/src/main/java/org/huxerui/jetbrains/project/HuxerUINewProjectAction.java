@@ -74,6 +74,9 @@ public final class HuxerUINewProjectAction extends DumbAwareAction {
                     HuxerUIProjectGenerator.CreateWithCli(
                             destination, sdk.home(), sdk.cli(), application,
                             build_system, project_id, platforms, template, include_agent_skills, indicator);
+                    if ("cmake".equals(build_system)) {
+                        org.huxerui.jetbrains.settings.HuxerUISettings.getInstance().RememberProjectId(project_id);
+                    }
                     AndroidStudioHostIntegration.PrepareNewProject(destination, sdk.home());
                     VirtualFile root = LocalFileSystem.getInstance().refreshAndFindFileByNioFile(destination);
                     if (root != null) {
@@ -116,6 +119,8 @@ public final class HuxerUINewProjectAction extends DumbAwareAction {
         private final JBTextField name_ = new JBTextField("MyHuxerApp");
         private final TextFieldWithBrowseButton parent_ = new TextFieldWithBrowseButton();
         private final JBTextField project_id_ = new JBTextField();
+        private boolean id_manually_edited_;
+        private boolean updating_id_;
         private final ComboBox<String> template_ = new ComboBox<>(new String[]{"App", "Navigation"});
         private final Map<String, JBCheckBox> platforms_ = new LinkedHashMap<>();
         private final JPanel platforms_panel_ = new JPanel(new GridLayout(0, 3, JBUI.scale(8), 0));
@@ -138,7 +143,47 @@ public final class HuxerUINewProjectAction extends DumbAwareAction {
                     FileChooserDescriptorFactory.createSingleFolderDescriptor()
                             .withTitle("Select Parent Directory"));
 
-            project_id_.getEmptyText().setText("Optional, for example com.example.myapp");
+            String saved_prefix = org.huxerui.jetbrains.settings.HuxerUISettings.getInstance().ProjectIdPrefix();
+            project_id_.getEmptyText().setText("Optional, for example "
+                    + (saved_prefix.isEmpty() ? "com.example.myapp" : saved_prefix + ".myapp"));
+            if (!saved_prefix.isEmpty()) {
+                String initial_id = org.huxerui.jetbrains.settings.HuxerUISettings.DefaultProjectId(
+                        saved_prefix, name_.getText());
+                if (!initial_id.isEmpty()) {
+                    updating_id_ = true;
+                    try {
+                        project_id_.setText(initial_id);
+                    } finally {
+                        updating_id_ = false;
+                    }
+                }
+            }
+            project_id_.getDocument().addDocumentListener(new DocumentAdapter() {
+                @Override
+                protected void textChanged(@NotNull DocumentEvent e) {
+                    if (!updating_id_) {
+                        id_manually_edited_ = !project_id_.getText().trim().isEmpty();
+                    }
+                }
+            });
+            name_.getDocument().addDocumentListener(new DocumentAdapter() {
+                @Override
+                protected void textChanged(@NotNull DocumentEvent e) {
+                    if (id_manually_edited_ || saved_prefix.isEmpty()) {
+                        return;
+                    }
+                    String suggested = org.huxerui.jetbrains.settings.HuxerUISettings.DefaultProjectId(
+                            saved_prefix, name_.getText());
+                    if (!suggested.isEmpty()) {
+                        updating_id_ = true;
+                        try {
+                            project_id_.setText(suggested);
+                        } finally {
+                            updating_id_ = false;
+                        }
+                    }
+                }
+            });
             for (String platform : HuxerUIProjectService.all_platforms) {
                 JBCheckBox box = new JBCheckBox(PlatformNames.DisplayName(platform), !platform.equals("web"));
                 box.addActionListener(e -> RefreshState());

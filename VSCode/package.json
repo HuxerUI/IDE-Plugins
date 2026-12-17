@@ -2,7 +2,7 @@
   "name": "huxerui",
   "displayName": "HuxerUI",
   "description": "Create, build, and run HuxerUI projects in Visual Studio Code.",
-  "version": "0.4.0",
+  "version": "0.5.0",
   "publisher": "huxerui",
   "icon": "media/huxerui.png",
   "license": "MIT",
@@ -189,6 +189,10 @@
         "title": "HuxerUI: Open Artifacts"
       },
       {
+        "command": "huxerui.openIos",
+        "title": "HuxerUI: Open iOS Project in Xcode"
+      },
+      {
         "command": "huxerui.exportCompileCommands",
         "title": "HuxerUI: Export Compilation Database"
       }
@@ -328,9 +332,31 @@
             "enum": [
               "appimage",
               "deb",
-              "rpm"
+              "rpm",
+              "development",
+              "ad-hoc",
+              "app-store",
+              "enterprise",
+              "xcarchive",
+              "simulator"
             ],
-            "description": "Linux package format."
+            "description": "Package format (Linux: appimage, deb, rpm; iOS: development, ad-hoc, app-store, enterprise, xcarchive, simulator)."
+          },
+          "team": {
+            "type": "string",
+            "description": "Optional Apple Developer team ID (--team) for iOS signing."
+          },
+          "signIdentity": {
+            "type": "string",
+            "description": "Optional iOS code-signing certificate name or SHA-1 (--sign-identity). Requires provisioningProfile (manual signing)."
+          },
+          "provisioningProfile": {
+            "type": "string",
+            "description": "Optional iOS provisioning profile name or UUID (--provisioning-profile) for manual signing."
+          },
+          "exportOptions": {
+            "type": "string",
+            "description": "Optional path to a custom ExportOptions.plist (--export-options) for iOS .ipa packaging."
           }
         }
       },
@@ -390,7 +416,7 @@
     "watch": "tsc -w -p .",
     "package:vsix": "npm exec --yes --package=@vscode/vsce@4.1.1 -- vsce package --allow-missing-repository --no-rewrite-relative-links",
     "vscode:prepublish": "npm run compile",
-    "test:preview": "npm run compile && node --test test/preview.cjs"
+    "test:preview": "npm run compile && node --test test/preview.cjs test/signing.cjs"
   },
   "devDependencies": {
     "@types/node": "^22.0.0",

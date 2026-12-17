@@ -1,15 +1,24 @@
 import * as vscode from 'vscode';
 import { debugging, debugProject, registerDebugConfigurations, stopDesktopDebug } from './debug';
-import { androidDeviceAbis, deviceHelp, isMobile, MobileTarget, readyDevices } from './devices';
+import { androidDeviceAbis, formatUnavailableDetail, isMobile, MobileTarget, readyDevices, UnavailableDevice } from './devices';
 import { ResourceIndex } from './resources';
 import { registerEditorFeatures } from './editor';
 import { compilationDatabase, registerIntelliSense } from './intellisense';
 import { disposeMobileDebug, registerMobileDebug, stopMobileDebug } from './mobileDebug';
-import { defaults, readPreferences } from './preferences';
-import { hostTarget, isDirectory, Project, ProjectStore } from './projects';
-import { Sdk, SdkSelection } from './sdk';
+import { defaults, preferences, readPreferences } from './preferences';
+import { hostTarget, isDirectory, Project, projectId, ProjectStore } from './projects';
+import { Sdk, sdkCommand, SdkSelection } from './sdk';
+import {
+  discoverIosSigning,
+  hasProjectIosSigning,
+  isPlaceholderBundleId,
+  isValidBundleId,
+  readEffectiveBundleId,
+  suggestUniqueBundleId,
+  writeLocalBundleId,
+} from './signing';
 import { registerSidebar } from './sidebar';
-import { actions, canRun, HuxerTasks } from './tasks';
+import { actions, canRun, HuxerTasks, openIosInvocation } from './tasks';
 import { prepareToolchain, showEnvironment, toolchainOperation } from './toolchain';
 import { LivePreviews } from './preview';
 import { registerPreviewLenses } from './previewSelection';
@@ -19,7 +28,7 @@ let previews: LivePreviews | undefined;
 
 async function chooseDevice(sdk: Sdk, project: Project, target: MobileTarget, preferred?: string) {
   while (true) {
-    const unavailable: string[] = [];
+    const unavailable: UnavailableDevice[] = [];
     const devices = await vscode.window.withProgress({
       location: vscode.ProgressLocation.Notification, title: 'Finding ' + target + ' devices…',
     }, () => readyDevices(sdk, project, target, unavailable));
@@ -33,7 +42,7 @@ async function chooseDevice(sdk: Sdk, project: Project, target: MobileTarget, pr
       return picked && { device: picked.device, automatic: false };
     }
     const refresh = await vscode.window.showWarningMessage('No ready ' + target + ' device.', {
-      modal: true, detail: [...unavailable, deviceHelp(target)].join('\n'),
+      modal: true, detail: formatUnavailableDetail(unavailable, target),
     }, 'Refresh Devices');
     if (!refresh) return;
   }
@@ -93,6 +102,99 @@ export function activate(context: vscode.ExtensionContext): void {
     await choice?.stop();
   }
 
+  async function ensureIosReady(
+    sdk: Sdk,
+    project: Project,
+    options: ReturnType<typeof defaults>,
+    targetLabel: string,
+  ): Promise<boolean> {
+    const appRoot = (project.preview ?? project.root).fsPath;
+    let catalog: Awaited<ReturnType<typeof discoverIosSigning>> | undefined;
+    const loadCatalog = async () => {
+      if (!catalog) {
+        catalog = await vscode.window.withProgress({
+          location: vscode.ProgressLocation.Notification,
+          title: 'Discovering iOS signing teams…',
+        }, () => discoverIosSigning(sdk, project));
+      }
+      return catalog;
+    };
+
+    let signingChanged = false;
+    const hasSigning = Boolean(options.team || options.provisioningProfile || await hasProjectIosSigning(appRoot));
+    if (!hasSigning) {
+      const discovered = await loadCatalog().catch(() => undefined);
+      const items: { label: string; description?: string; teamId?: string; action?: 'xcode' | 'continue' }[] =
+        (discovered?.teams ?? []).map(team => ({
+          label: team.name ? `${team.id} · ${team.name}` : team.id,
+          description: team.freeProvisioning ? 'Personal Team (Automatic)' : (team.type ?? 'Automatic signing'),
+          teamId: team.id,
+        }));
+      items.push(
+        { label: 'Open iOS Project in Xcode', description: 'Configure signing directly in Xcode', action: 'xcode' },
+        { label: 'Continue without Team', description: 'Use existing Xcode project settings', action: 'continue' },
+      );
+      const picked = await vscode.window.showQuickPick(items, {
+        placeHolder: `Select an Apple Developer Team to ${targetLabel}`,
+      });
+      if (!picked) return false;
+      if (picked.action === 'xcode') {
+        await run(project, 'openIos');
+        return false;
+      }
+      if (picked.teamId) {
+        options.team = picked.teamId;
+        const previous = readPreferences(context.globalState, project);
+        await context.globalState.update(
+          'sidebar.options:' + projectId(project),
+          preferences({ ...previous, iosTeam: picked.teamId }, project, previous),
+        );
+        store.optionsChanged();
+        signingChanged = true;
+      }
+    }
+
+    if (!options.provisioningProfile) {
+      const effectiveBundleId = (await readEffectiveBundleId(appRoot)) ?? catalog?.bundleIdentifier;
+      if (isPlaceholderBundleId(effectiveBundleId)) {
+        const suggested = suggestUniqueBundleId(effectiveBundleId, options.team);
+        const useSuggested = 'Use ' + suggested;
+        const choice = await vscode.window.showWarningMessage(
+          `Bundle ID "${effectiveBundleId}" is usually already taken on Apple Developer Portal. Save a local override in platform/ios/Config/Local.xcconfig?`,
+          { modal: true },
+          useSuggested,
+          'Enter Custom…',
+          'Continue Anyway',
+        );
+        if (!choice) {
+          if (signingChanged) sidebar.syncIosSigning(project);
+          return false;
+        }
+        if (choice === useSuggested) {
+          await writeLocalBundleId(appRoot, suggested);
+          signingChanged = true;
+        } else if (choice === 'Enter Custom…') {
+          const custom = await vscode.window.showInputBox({
+            prompt: 'Enter a unique reverse-domain iOS Bundle ID (saved to platform/ios/Config/Local.xcconfig)',
+            value: suggested,
+            validateInput: value => isValidBundleId(value)
+              ? undefined : 'Use a reverse-domain identifier such as com.yourname.myapp.',
+          });
+          if (!custom) {
+            if (signingChanged) sidebar.syncIosSigning(project);
+            return false;
+          }
+          await writeLocalBundleId(appRoot, custom);
+          signingChanged = true;
+        }
+      }
+    }
+    if (signingChanged) {
+      sidebar.syncIosSigning(project);
+    }
+    return true;
+  }
+
   async function run(project: Project, action: string): Promise<void> {
     const key = project.root.toString();
     if (action === 'stop') return stop(project);
@@ -101,6 +203,19 @@ export function activate(context: vscode.ExtensionContext): void {
     const prefs = readPreferences(context.globalState, project);
     const target = prefs.target;
     if (action === 'debug') return debugProject(project, { target });
+    if (action === 'openIos') {
+      const sdk = await tasks.selectSdk(project);
+      if (!sdk) {
+        throw new Error('Select a HuxerUI SDK to open the iOS project in Xcode.');
+      }
+      const invocation = openIosInvocation(project, {
+        team: prefs.iosTeam,
+        signIdentity: prefs.iosSignIdentity,
+        provisioningProfile: prefs.iosProvisioningProfile,
+      }, sdk);
+      await sdkCommand(sdk, invocation.args, invocation.cwd, 30_000);
+      return;
+    }
     const operation = actions.find(item => item === action);
     if ((!operation && action !== 'setup') || !canRun(project, operation ?? 'build')) {
       throw new Error('This operation is unavailable for the selected project and host.');
@@ -143,6 +258,13 @@ export function activate(context: vscode.ExtensionContext): void {
         if (!await prepareToolchain(tasks, project, sdk, {
           target, operation: mode, device: options.device, abis: options.abis,
         })) return;
+        if (target === 'ios' && selected.device.kind === 'physical') {
+          const verb = operation === 'build' ? 'build for ' : 'run on ';
+          if (!await ensureIosReady(sdk, project, options, verb + selected.device.label)) return;
+        }
+      } else if (target === 'ios' && operation === 'package' && options.format !== 'simulator') {
+        const pkgLabel = options.format === 'xcarchive' ? 'archive an iOS .xcarchive' : 'package an iOS .ipa';
+        if (!await ensureIosReady(sdk, project, options, pkgLabel)) return;
       }
     }
     await vscode.tasks.executeTask(tasks.makeTask(project, options, { sdk }));
@@ -163,7 +285,7 @@ export function activate(context: vscode.ExtensionContext): void {
     }));
   }
 
-  for (const action of [...actions, 'setup', 'debug', 'preview', 'openArtifacts']) {
+  for (const action of [...actions, 'setup', 'debug', 'preview', 'openArtifacts', 'openIos']) {
     command(action, async () => {
       const project = await store.select();
       if (project) await run(project, action === 'openArtifacts' ? 'artifacts' : action);
